@@ -226,10 +226,82 @@ def _render_image(
     marker_xs: list[float] = []
     marker_ys: list[float] = []
 
+    # --- Edge routing + weight-pill placement (label-attribution fix) -----
+    # Two near-parallel arcs (typically sharing an endpoint and landing on
+    # the same (u+v)%2 curvature bucket) used to run so close together that
+    # a weight pill anchored on one arc's midpoint was visually ambiguous
+    # between both (models misattributed weights on exactly such pairs).
+    # Deterministic remedy: (1) pick each arc's curvature so its path keeps
+    # a minimum distance from every previously routed arc; (2) slide each
+    # pill along ITS OWN arc to the sample point farthest from all other
+    # arcs and already-placed pills.
+    def _bezier(p0, p2, rad, ts):
+        p0 = np.asarray(p0, dtype=float)
+        p2 = np.asarray(p2, dtype=float)
+        d = p2 - p0
+        ctrl = (p0 + p2) / 2.0 + rad * np.array([d[1], -d[0]])
+        ts = ts[:, None]
+        return (1 - ts) ** 2 * p0 + 2 * ts * (1 - ts) * ctrl + ts**2 * p2
+
+    _ts = np.linspace(0.0, 1.0, 33)
+    _ARC_SEP = 2.5   # degrees; ~2x a weight pill's on-map footprint
+    _PILL_SEP = 2.2  # degrees; pill-to-foreign-path / pill-to-pill clearance
+
+    _ENDPOINT_GUARD = 9.0  # degrees; arcs may legitimately meet near a shared city
+
+    def _pair_separation(path_a, ends_a, path_b, ends_b):
+        """Min distance between two arc paths, ignoring sample pairs where
+        either sample sits near an endpoint the edges share — two edges out
+        of the same city meet there by construction; the attribution problem
+        is arcs staying close where they should have diverged."""
+        shared = [np.asarray(coords_lonlat(e), dtype=float)
+                  for e in set(ends_a) & set(ends_b)]
+        d = np.sqrt(((path_a[:, None, :] - path_b[None, :, :]) ** 2).sum(axis=2))
+        if shared:
+            mask_a = np.zeros(len(path_a), dtype=bool)
+            mask_b = np.zeros(len(path_b), dtype=bool)
+            for s in shared:
+                mask_a |= np.sqrt(((path_a - s) ** 2).sum(axis=1)) < _ENDPOINT_GUARD
+                mask_b |= np.sqrt(((path_b - s) ** 2).sum(axis=1)) < _ENDPOINT_GUARD
+            d = d[~mask_a][:, ~mask_b]
+            if d.size == 0:
+                return float("inf")
+        return float(d.min())
+
+    def coords_lonlat(node):
+        lat, lon = coords[node]
+        return (lon, lat)
+
+    edge_rads: list[float] = []
+    edge_paths: list[np.ndarray] = []
+    edge_ends: list[tuple[int, int]] = []
     for (u, v, w) in edges:
         lat_u, lon_u = coords[u]
         lat_v, lon_v = coords[v]
-        rad = 0.16 if (u + v) % 2 else -0.16
+        base = 0.16 if (u + v) % 2 else -0.16
+        best_rad, best_clear = base, -1.0
+        for rad in (base, base * 1.75, base * 0.55, -base, -base * 1.75):
+            path = _bezier((lon_u, lat_u), (lon_v, lat_v), rad, _ts)
+            clear = min(
+                (_pair_separation(path, (u, v), other, ends)
+                 for other, ends in zip(edge_paths, edge_ends)),
+                default=float("inf"),
+            )
+            if clear >= _ARC_SEP:
+                best_rad = rad
+                break
+            if clear > best_clear:
+                best_rad, best_clear = rad, clear
+        edge_rads.append(best_rad)
+        edge_paths.append(
+            _bezier((lon_u, lat_u), (lon_v, lat_v), best_rad, _ts))
+        edge_ends.append((u, v))
+
+    placed_pills: list[np.ndarray] = []
+    for k, (u, v, w) in enumerate(edges):
+        lat_u, lon_u = coords[u]
+        lat_v, lon_v = coords[v]
+        rad = edge_rads[k]
         arr = FancyArrowPatch(
             (lon_u, lat_u), (lon_v, lat_v),
             arrowstyle="-|>", mutation_scale=18,
@@ -240,17 +312,32 @@ def _render_image(
             zorder=4,
         )
         ax.add_patch(arr)
-        # Quadratic Bezier midpoint for matplotlib's "arc3,rad=R":
-        # control point = chord midpoint + R·(dy, -dx), so the curve
-        # midpoint = chord midpoint + 0.5·R·(dy, -dx). Anchors the
-        # weight pill on the actual arc instead of the straight
-        # midpoint, which can sit far off the arc for long edges
-        # (e.g. Tijuana → Punta Arenas crossing the Pacific).
-        dx, dy = lon_v - lon_u, lat_v - lat_u
-        mid_lon = 0.5 * (lon_u + lon_v) + 0.5 * rad * dy
-        mid_lat = 0.5 * (lat_u + lat_v) - 0.5 * rad * dx
+        # Pill position: the candidate point on this arc that keeps the
+        # largest clearance from every OTHER arc's path and every pill
+        # placed so far — attribution stays unambiguous even when arcs
+        # run close somewhere else along their span.
+        path = edge_paths[k]
+        best_pt, best_score = None, -1.0
+        for t in (0.5, 0.4, 0.6, 0.3, 0.7, 0.25, 0.75):
+            pt = path[int(round(t * (len(_ts) - 1)))]
+            d_paths = min(
+                (float(np.sqrt(((other - pt) ** 2).sum(axis=1)).min())
+                 for j, other in enumerate(edge_paths) if j != k),
+                default=float("inf"),
+            )
+            d_pills = min(
+                (float(np.linalg.norm(pt - p)) for p in placed_pills),
+                default=float("inf"),
+            )
+            score = min(d_paths, d_pills)
+            if score >= _PILL_SEP:
+                best_pt = pt
+                break
+            if score > best_score:
+                best_pt, best_score = pt, score
+        placed_pills.append(best_pt)
         ax.text(
-            mid_lon, mid_lat, f"{w}h",
+            float(best_pt[0]), float(best_pt[1]), f"{w}h",
             ha="center", va="center", fontsize=11,
             color=_WEIGHT_TEXT, fontweight="bold",
             bbox=dict(boxstyle="round,pad=0.22", fc=_WEIGHT_BBOX_FACE,
@@ -299,12 +386,14 @@ def _render_image(
             )
             city_texts.append(t)
 
-    # Only city labels are nudged — weight pills stay anchored on the
-    # arc midpoint where they were placed, so they can never drift away
-    # from their arrow.
+    # Only city labels are nudged — weight pills stay anchored on their
+    # arc where they were placed, so they can never drift away from their
+    # arrow. Pills are handed to adjust_text as STATIC obstacles so a
+    # nudged city label can't land on top of one and hide it.
     adjust_text(
         city_texts,
-        x=marker_xs, y=marker_ys,
+        x=marker_xs + [float(p[0]) for p in placed_pills],
+        y=marker_ys + [float(p[1]) for p in placed_pills],
         ax=ax,
         expand=(1.4, 1.6),
         force_text=(0.7, 0.9),
