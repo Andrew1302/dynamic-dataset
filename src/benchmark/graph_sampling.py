@@ -587,9 +587,9 @@ def _controlled_coloring_graph(
     if k == 4:
         G = full
     else:
-        labels = _bipartition_labels(full)
+        labels = _bipartition_labels(full, rng)
         if k == 3:
-            _plant_triangle(labels, triangles)
+            _plant_triangle(labels, triangles, rng)
         G = nx.Graph()
         G.add_nodes_from(full.nodes())
         G.add_edges_from(
@@ -605,21 +605,28 @@ def _controlled_coloring_graph(
     return G
 
 
-def _bipartition_labels(G: nx.Graph) -> dict[int, int]:
+def _bipartition_labels(G: nx.Graph, rng: np.random.Generator) -> dict[int, int]:
     """Proper 2-coloring (labels 0/1) of a BFS spanning tree of ``G``. Tree
     edges always connect differing labels, so the kept cross-label subgraph
-    stays connected. Node/neighbor order is sorted for determinism."""
+    stays connected. The BFS root and neighbor visit order are rng-drawn
+    (deterministic per sample seed): a fixed node-0 root collapsed every
+    small hub triangulation to the same labeled star, producing duplicate
+    samples across seeds (5x-repeated K1,4 in the easy chi=2 cell)."""
     import collections
 
+    nodes = sorted(G.nodes())
     labels: dict[int, int] = {}
-    for start in sorted(G.nodes()):
+    for si in rng.permutation(len(nodes)):
+        start = nodes[si]
         if start in labels:
             continue
         labels[start] = 0
         dq = collections.deque([start])
         while dq:
             u = dq.popleft()
-            for v in sorted(G.neighbors(u)):
+            nbrs = sorted(G.neighbors(u))
+            for ni in rng.permutation(len(nbrs)):
+                v = nbrs[ni]
                 if v not in labels:
                     labels[v] = labels[u] ^ 1
                     dq.append(v)
@@ -627,14 +634,16 @@ def _bipartition_labels(G: nx.Graph) -> dict[int, int]:
 
 
 def _plant_triangle(
-    labels: dict[int, int], triangles: list[tuple[int, int, int]]
+    labels: dict[int, int], triangles: list[tuple[int, int, int]],
+    rng: np.random.Generator,
 ) -> None:
-    """Recolor one vertex of the first triangle to label 2 so all three of its
-    edges become cross-label — a surviving odd cycle that forces χ ≥ 3. Under a
-    2-coloring some pair of the triangle shares a label (pigeonhole); recoloring
-    one of that pair makes exactly one vertex label 2, so no two label-2
-    vertices are adjacent and every spanning-tree edge stays cross-label."""
-    a, b, c = triangles[0]
+    """Recolor one vertex of an rng-chosen triangle to label 2 so all three of
+    its edges become cross-label — a surviving odd cycle that forces χ ≥ 3.
+    Under a 2-coloring some pair of the triangle shares a label (pigeonhole);
+    recoloring one of that pair makes exactly one vertex label 2, so no two
+    label-2 vertices are adjacent and every spanning-tree edge stays
+    cross-label."""
+    a, b, c = triangles[int(rng.integers(len(triangles)))]
     for u, v in ((a, b), (b, c), (c, a)):
         if labels[u] == labels[v]:
             labels[u] = 2
