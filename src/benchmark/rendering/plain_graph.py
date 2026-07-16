@@ -45,6 +45,30 @@ _FIGSIZE_WEIGHTED = (9, 9)
 # ``RenderConfig.edge_style == "curved"``.
 _EDGE_RADS: tuple[float, float] = (0.18, -0.10)
 
+# --- Occlusion-aware routing (straight style) --------------------------------
+# A straight edge whose segment passes within this many node radii of a
+# NON-endpoint node is visually absorbed by it (worst case: layered DAG
+# layouts put chains in one column, so a "skip" edge u->v spanning >1
+# layer vanishes into the chain and its weight label lands between other
+# node pairs). Such an edge is re-routed onto the mildest arc3 curve
+# that clears every node; unobstructed edges keep the plain straight
+# rendering, pixel-identical to the pre-fix output.
+_CLEARANCE_NODE_RADII = 2.2
+# HARD occlusion: the drawn path enters the node disc itself (small margin) —
+# the edge is visually absorbed and the image stops being faithful. Routing
+# must always eliminate these; the softer _CLEARANCE_NODE_RADII passes are
+# cleared best-effort (readability, not validity).
+_HARD_OCCLUSION_RADII = 1.15
+# Candidate curvatures, mildest first; sign = which side of the segment.
+_CANDIDATE_RADS = (0.22, -0.22, 0.35, -0.35, 0.5, -0.5, 0.7, -0.7, 0.9, -0.9)
+_BEZIER_SAMPLES = 33
+# Candidate positions along an edge for its weight label (0.5 = midpoint),
+# used to pull colliding label boxes apart. Mid-biased order; the outer
+# candidates matter for same-endpoint near-parallel edge pairs, whose paths
+# only diverge away from the shared endpoint.
+_LABEL_POS_CANDIDATES = (0.5, 0.38, 0.62, 0.3, 0.7, 0.22, 0.78,
+                         0.44, 0.56, 0.15, 0.85, 0.34, 0.66, 0.26, 0.74)
+
 
 def render_graph(
     G: nx.Graph,
@@ -145,31 +169,72 @@ def render_graph(
                                   ec="#2C3E50", alpha=0.85, lw=0.6),
                     )
         else:
-            nx.draw_networkx_edges(
-                G, pos, ax=ax,
-                edge_color="#2C3E50", width=1.4,
-                arrowsize=arrowsize,
-                node_size=_NODE_SIZE,
-            )
-            if edge_labels:
+            # Straight style with occlusion-aware routing (F1 render fix):
+            # edges whose straight segment would pass through/behind another
+            # node get the mildest clearing arc; everything else renders
+            # exactly as before. Weight labels follow their edge's path and
+            # colliding label boxes are pulled apart along their edges.
+            rads = _route_edges(G, pos, figsize)
+            node_r = _node_radius_data(pos, figsize)
+            label_t = _spread_edge_labels(
+                rads, pos, min_dist=4.0 * node_r, node_clear=2.4 * node_r,
+                edge_clear=1.8 * node_r)
+            rad_groups: dict[float, list] = {}
+            for e, r in rads.items():
+                rad_groups.setdefault(r, []).append(e)
+            for r, elist in sorted(rad_groups.items()):
+                style_kw = {} if r == 0.0 else {"connectionstyle": f"arc3,rad={r}"}
+                nx.draw_networkx_edges(
+                    G, pos, ax=ax, edgelist=elist,
+                    edge_color="#2C3E50", width=1.4,
+                    arrowsize=arrowsize,
+                    node_size=_NODE_SIZE,
+                    **style_kw,
+                )
+            label_groups: dict[tuple[float, float], dict] = {}
+            for e, text in edge_labels.items():
+                key = (rads.get(e, 0.0), label_t.get(e, 0.5))
+                label_groups.setdefault(key, {})[e] = text
+            for (r, t), lbls in sorted(label_groups.items()):
+                style_kw = {} if r == 0.0 else {"connectionstyle": f"arc3,rad={r}"}
                 nx.draw_networkx_edge_labels(
-                    G, pos, edge_labels=edge_labels, ax=ax,
+                    G, pos, edge_labels=lbls, ax=ax,
                     font_size=_FONT_SIZE, font_color="#1f1a4e",
-                    rotate=False,
+                    rotate=False, label_pos=t,
                     bbox=dict(boxstyle="round,pad=0.18", fc="white",
                               ec="#2C3E50", alpha=0.85, lw=0.6),
+                    **style_kw,
                 )
     else:
         nx.draw_networkx_nodes(
             G, pos, ax=ax,
             node_color=node_colors, node_size=_NODE_SIZE,
         )
-        nx.draw_networkx_edges(
-            G, pos, ax=ax,
-            edge_color="#2C3E50", width=1.4,
-            arrowsize=arrowsize,
-            node_size=_NODE_SIZE,
-        )
+        # Same occlusion-aware routing for unweighted direct renders
+        # (connectivity / coloring): straight edges stay straight unless the
+        # segment would be absorbed by a non-endpoint node.
+        rads = _route_edges(G, pos, figsize)
+        rad_groups: dict[float, list] = {}
+        for e, r in rads.items():
+            rad_groups.setdefault(r, []).append(e)
+        for r, elist in sorted(rad_groups.items()):
+            style_kw: dict = {}
+            if r != 0.0:
+                style_kw["connectionstyle"] = f"arc3,rad={r}"
+                if not G.is_directed():
+                    # Undirected edges default to a LineCollection, which
+                    # silently IGNORES connectionstyle — force per-edge
+                    # FancyArrowPatches with a headless style so the curve
+                    # actually renders.
+                    style_kw["arrows"] = True
+                    style_kw["arrowstyle"] = "-"
+            nx.draw_networkx_edges(
+                G, pos, ax=ax, edgelist=elist,
+                edge_color="#2C3E50", width=1.4,
+                arrowsize=arrowsize,
+                node_size=_NODE_SIZE,
+                **style_kw,
+            )
         if show_labels:
             nx.draw_networkx_labels(
                 G, pos, ax=ax, labels=label_map,
@@ -269,7 +334,149 @@ def _layered_dag_layout(H: nx.DiGraph) -> dict:
     H_copy = H.copy()
     for v, layer in layers.items():
         H_copy.nodes[v]["_layer"] = -layer
-    return nx.multipartite_layout(H_copy, subset_key="_layer", align="horizontal")
+    pos = nx.multipartite_layout(H_copy, subset_key="_layer", align="horizontal")
+    # De-collinearize (F1 render fix): multipartite centres every layer, so
+    # single-node layers stack in one exact vertical column and any "skip"
+    # edge spanning >1 layer is drawn straight through the intermediate
+    # nodes — invisible. A small deterministic horizontal stagger per layer
+    # breaks the collinearity while keeping the top-down layered look; the
+    # occlusion-aware edge routing then only has to handle real crowding.
+    stagger = 0.16
+    for v, layer in layers.items():
+        pos[v] = np.asarray(pos[v], dtype=float) + np.array(
+            [stagger * ((layer % 3) - 1), 0.0]
+        )
+    return pos
+
+
+def _node_radius_data(pos: dict, figsize: tuple[float, float]) -> float:
+    """Approximate node disc radius in data coordinates.
+
+    Node size is fixed in points (matplotlib scatter area), so its data-space
+    footprint depends on how the layout span maps onto the axes. The estimate
+    assumes ~80% of the figure width is usable axes — precision is not
+    critical because the clearance threshold carries its own safety factor.
+    """
+    arr = np.array([np.asarray(p, dtype=float) for p in pos.values()])
+    span = float(
+        max(arr[:, 0].max() - arr[:, 0].min(), arr[:, 1].max() - arr[:, 1].min(), 0.1)
+    )
+    radius_pt = float(np.sqrt(_NODE_SIZE / np.pi))
+    data_per_pt = span / (figsize[0] * 72.0 * 0.8)
+    return radius_pt * data_per_pt
+
+
+def _arc3_points(p0: np.ndarray, p2: np.ndarray, rad: float) -> np.ndarray:
+    """Sample matplotlib's ``arc3,rad=r`` connection path.
+
+    arc3 is a quadratic Bezier whose control point sits at ``rad * |p2-p0|``
+    from the segment midpoint, perpendicular to the segment.
+    """
+    d = p2 - p0
+    mid = (p0 + p2) / 2.0
+    # Matplotlib's Arc3: control point = midpoint + rad * (dy, -dx) — NOT
+    # normalised, and this exact sign. Mirroring it would validate clearance
+    # on the wrong side of the segment.
+    ctrl = mid + rad * np.array([d[1], -d[0]])
+    t = np.linspace(0.0, 1.0, _BEZIER_SAMPLES)[:, None]
+    return (1 - t) ** 2 * p0 + 2 * t * (1 - t) * ctrl + t**2 * p2
+
+
+def _path_clearance(path: np.ndarray, others: np.ndarray) -> float:
+    """Minimum distance from any sampled path point to any other node."""
+    if len(others) == 0:
+        return float("inf")
+    diffs = path[:, None, :] - others[None, :, :]
+    return float(np.sqrt((diffs**2).sum(axis=2)).min())
+
+
+def _route_edges(
+    G: nx.Graph, pos: dict, figsize: tuple[float, float]
+) -> dict[tuple, float]:
+    """Per-edge arc3 curvature: 0.0 wherever the straight segment clears every
+    non-endpoint node, else the mildest candidate curve that clears them (or,
+    if none fully clears, the candidate with the best clearance). Deterministic
+    in (G, pos)."""
+    radius = _node_radius_data(pos, figsize)
+    soft = _CLEARANCE_NODE_RADII * radius
+    hard = _HARD_OCCLUSION_RADII * radius
+    pts = {n: np.asarray(pos[n], dtype=float) for n in G.nodes()}
+    rads: dict[tuple, float] = {}
+    for u, v in G.edges():
+        others = np.array([p for n, p in pts.items() if n not in (u, v)])
+        clear0 = _path_clearance(_arc3_points(pts[u], pts[v], 0.0), others)
+        if clear0 >= soft:
+            rads[(u, v)] = 0.0
+            continue
+        # Straight segment is obstructed. Prefer the mildest curve that gives
+        # full (soft) clearance; failing that, the mildest that at least
+        # escapes the node disc (hard); failing that, the max-clearance one.
+        clears = [(rad, _path_clearance(_arc3_points(pts[u], pts[v], rad), others))
+                  for rad in _CANDIDATE_RADS]
+        chosen = next((r for r, c in clears if c >= soft), None)
+        if chosen is None:
+            chosen = next((r for r, c in clears if c >= hard), None)
+        if chosen is None:
+            chosen, best = 0.0, clear0
+            for r, c in clears:
+                if c > best:
+                    chosen, best = r, c
+        rads[(u, v)] = chosen
+    return rads
+
+
+def _spread_edge_labels(
+    edge_rads: dict[tuple, float], pos: dict, min_dist: float,
+    node_clear: float = 0.0, edge_clear: float = 0.0,
+) -> dict[tuple, float]:
+    """Pick a label position t along each edge so label anchors don't pile up
+    (collinear/parallel edges otherwise stack their weight boxes and become
+    unattributable), don't sit on top of nodes, and don't land on a FOREIGN
+    edge's path (a weight box at an edge crossing reads as that edge's
+    weight). Greedy over edges in insertion order; anchors approximated on
+    the arc3 path. The candidate score is the worst of the three normalised
+    constraints."""
+    pts = {n: np.asarray(pos[n], dtype=float) for n in pos}
+    node_arr = np.array(list(pts.values()))
+    paths = {
+        e: _arc3_points(pts[e[0]], pts[e[1]], r) for e, r in edge_rads.items()
+    }
+
+    def anchor(edge: tuple, t: float) -> np.ndarray:
+        return paths[edge][int(round(t * (_BEZIER_SAMPLES - 1)))]
+
+    placed: list[np.ndarray] = []
+    out: dict[tuple, float] = {}
+    for edge in edge_rads:
+        best_t, best_score = _LABEL_POS_CANDIDATES[0], -1.0
+        for t in _LABEL_POS_CANDIDATES:
+            a = anchor(edge, t)
+            label_gap = min(
+                (float(np.linalg.norm(a - p)) for p in placed), default=float("inf")
+            )
+            node_gap = float(np.sqrt(((node_arr - a) ** 2).sum(axis=1)).min())
+            edge_gap = min(
+                (
+                    float(np.sqrt(((path - a) ** 2).sum(axis=1)).min())
+                    for e, path in paths.items()
+                    if e != edge
+                ),
+                default=float("inf"),
+            )
+            # Normalise all constraints to "1.0 = satisfied".
+            score = min(
+                label_gap / min_dist if min_dist > 0 else float("inf"),
+                node_gap / node_clear if node_clear > 0 else float("inf"),
+                edge_gap / edge_clear if edge_clear > 0 else float("inf"),
+            )
+            if score >= 1.0:
+                best_t = t
+                break
+            if score > best_score:
+                best_t, best_score = t, score
+        out[edge] = best_t
+        placed.append(anchor(edge, best_t))
+    return out
 
 
 def _repel_overlaps(pos: dict, min_dist: float) -> dict:
