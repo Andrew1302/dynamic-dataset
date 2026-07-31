@@ -29,8 +29,8 @@ uv run python -m src.benchmark.demo
 # and assets/ with one PDF per image — ready for \includegraphics{}
 uv run python -m src.benchmark.demo --demo -o out/demo
 
-# coloring only, chromatic number forced uniform over {2,3,4}
-uv run python -m src.benchmark.demo --special-coloring -n 120 --difficulty medium
+# opt out of balanced coloring (χ falls where it may — see below)
+uv run python -m src.benchmark.demo --unbalanced-coloring
 ```
 
 Each sample writes five flat files into `--output-dir`:
@@ -54,21 +54,25 @@ seed_i = 42 + i * 1000 + crc32(task_name.encode()) % 1000
 ```
 
 Feeding that value to `BenchmarkTask.generate(seed=...)` reproduces the paper's
-images and answers exactly:
+images and answers exactly. For `coloring`, also pass the χ target the campaign
+planted on sample `i` — the library's `target_chromatic` has no default, so a
+direct call must state it (the CLI does this for you):
 
 ```python
 import zlib
 from src.benchmark import get_task
 
-task = get_task("shortest_path")()
-seed = 42 + i * 1000 + zlib.crc32(b"shortest_path") % 1000
-sample = task.generate(seed=seed, difficulty="medium")
+name = "coloring"                       # or shortest_path / directed_connectivity
+task = get_task(name)()
+seed = 42 + i * 1000 + zlib.crc32(name.encode()) % 1000
+extra = {"target_chromatic": 2 + (i % 3)} if name == "coloring" else {}
+sample = task.generate(seed=seed, difficulty="medium", **extra)
 ```
 
 ## Tasks
 
 | Task | Direct view | Disguise | Answer |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `coloring` | Minimum colors so no two adjacent nodes share one | Political map — minimum colors so no two neighbouring regions match | Integer (χ) |
 | `directed_connectivity` | Is there a directed path from u to v? | Maze whose corridors carry one-way arrows | `Yes` / `No` |
 | `shortest_path` | Minimum-weight path total, source to sink | Latin America road trip — minimum total driving hours | Integer |
@@ -84,7 +88,7 @@ lattice blob.
 ## Flags
 
 | Flag | Purpose |
-|---|---|
+| --- | --- |
 | `--tasks ...` | Subset of tasks. Default: all. |
 | `--difficulty {easy,medium,hard}` | Difficulty for the plain loop. |
 | `-n / --num-samples N` | Samples per task. |
@@ -100,25 +104,32 @@ lattice blob.
 | `--node-color HEX` | Default node fill. |
 | `--edge-style {straight,curved}` | Edge style for weighted graphs. |
 | `--include-adjacency-list` | Append a text adjacency list to the prompts. |
-| `--special-coloring` | Balanced coloring mode (see below). |
-| `--chromatic-values` | Targets for `--special-coloring`. Default `2,3,4`. |
+| `--unbalanced-coloring` | Turn *off* balanced coloring (see below). |
+| `--chromatic-values` | χ targets cycled across coloring samples. Default `2,3,4`. |
 | `--constraint {nodes,edges}` + `--constraint-values` | Sweep a size axis; writes `manifest.jsonl`. |
 
-## Balanced coloring
+## Balanced coloring (on by default)
 
 A full Delaunay triangulation always contains a triangle (χ ≥ 3) and is planar
-(χ ≤ 4), and at medium sizes it concentrates almost entirely on 4 — so a model
-scores well by always answering 4.
+(χ ≤ 4), and it concentrates hard on 4 — measured over 200 samples per cell,
+**95.5% at hard** and 76.5% at medium. A model that always answers "4" scores
+that well without reasoning at all.
 
-`--special-coloring` removes that shortcut by **constraining generation** so χ is
-uniform over `{2,3,4}`, built by construction rather than by rejection-sampling
-graphs until χ matches. The kept graph is always a subgraph of the triangulation,
-so the Voronoi map stays faithful; non-adjacent regions are separated by open
-water rather than sharing a border. Node count is drawn from the same preset for
-every target, so it does not leak the answer.
+The generator therefore **constrains generation by default** so χ cycles
+`2 → 3 → 4` across coloring samples, giving an exactly uniform answer
+distribution. It is built by construction, never by rejection-sampling graphs
+until χ matches. The kept graph is always a subgraph of the triangulation, so
+the Voronoi map stays faithful; non-adjacent regions are separated by open water
+rather than sharing a border. Node count is drawn from the same preset for every
+target, so it does not leak the answer. This matches how the paper's evaluation
+sets were generated.
 
-There is no target of 5: by the four-colour theorem, no faithful planar map ever
-needs a fifth colour.
+`--chromatic-values` picks the target set. There is no target of 5: by the
+four-colour theorem, no faithful planar map ever needs a fifth colour.
+
+`--unbalanced-coloring` restores the unconstrained behaviour (full triangulation,
+χ wherever it lands). Only use it to reproduce the concentrated distribution
+described above; it is not the evaluation setting.
 
 *Known property, not a bug:* fewer colours inherently permit fewer planar edges
 (≤ 2n−4 bipartite vs ≤ 3n−6 for a triangulation), so edge count weakly correlates

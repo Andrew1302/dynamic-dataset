@@ -158,25 +158,25 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Max rejection-sampling attempts per (task, edge target, sample).",
     )
 
-    # Special / balanced coloring mode.
+    # Coloring answer distribution. Balanced is the default.
     parser.add_argument(
-        "--special-coloring",
+        "--unbalanced-coloring",
         action="store_true",
         help=(
-            "Balanced coloring mode: force a uniform distribution of the "
-            "chromatic number (the answer) over a target set by construction "
-            "— never by rejection sampling. Restricts the run to the coloring "
-            "task. See --chromatic-values."
+            "Opt out of balanced coloring and draw a full Delaunay "
+            "triangulation instead, letting the chromatic number fall where it "
+            "may. The answer then concentrates on 4 (~95%% at hard), so a model "
+            "scores well by always guessing 4. Only affects the coloring task."
         ),
     )
     parser.add_argument(
         "--chromatic-values",
         default="2,3,4",
         help=(
-            "Comma-separated chromatic-number targets for --special-coloring, "
-            "assigned round-robin across samples for an exact-uniform answer "
-            "distribution. Allowed values: 2, 3, 4 (a faithful planar map "
-            "never needs 5 colours — four-color theorem). Default: '2,3,4'."
+            "Comma-separated chromatic-number targets, assigned round-robin "
+            "across coloring samples for an exact-uniform answer distribution. "
+            "Allowed values: 2, 3, 4 (a faithful planar map never needs 5 "
+            "colours — four-color theorem). Default: '2,3,4'."
         ),
     )
 
@@ -185,12 +185,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     if args.constraint is not None and args.constraint_values is None:
         parser.error("--constraint requires --constraint-values")
 
-    if args.special_coloring:
-        if args.constraint is not None:
-            parser.error("--special-coloring cannot be combined with --constraint")
-        if "coloring" not in get_all_tasks():
-            parser.error("--special-coloring requires the 'coloring' task")
-        args.tasks = ["coloring"]
+    try:
+        args.chromatic_values = _parse_chromatic_values(args.chromatic_values)
+    except ValueError as e:
+        parser.error(str(e))
 
     if args.demo:
         # Apply preset defaults only where the user did not opt in explicitly,
@@ -226,11 +224,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.constraint is not None:
         return _run_sweep(args, cfg)
 
-    if args.special_coloring:
-        plan = _special_coloring_plan(
-            args.num_samples, args.difficulty, args.chromatic_values
-        )
-    elif args.samples_per_difficulty is not None:
+    if args.samples_per_difficulty is not None:
         plan = _difficulty_mix_plan(args.tasks, args.samples_per_difficulty)
     else:
         plan = [
@@ -238,6 +232,8 @@ def main(argv: list[str] | None = None) -> int:
             for i in range(args.num_samples)
             for task_name in args.tasks
         ]
+    if not args.unbalanced_coloring:
+        plan = _assign_chromatic_targets(plan, args.chromatic_values)
 
     collected: list[tuple[str, str, int, Sample]] = []
     for idx, (sample_idx, task_name, difficulty, target_chromatic) in enumerate(plan):
@@ -292,12 +288,8 @@ def _difficulty_mix_plan(
     return plan
 
 
-def _special_coloring_plan(
-    num_samples: int, difficulty: str, chromatic_values: str
-) -> list[tuple[int, str, str, int | None]]:
-    """Assign chromatic targets round-robin, so the answer distribution is
-    exactly uniform when ``num_samples`` is a multiple of the target count."""
-    values = [int(v) for v in chromatic_values.split(",") if v.strip()]
+def _parse_chromatic_values(spec: str) -> list[int]:
+    values = [int(v) for v in spec.split(",") if v.strip()]
     if not values:
         raise ValueError("--chromatic-values must list at least one integer")
     bad = [v for v in values if v not in (2, 3, 4)]
@@ -306,10 +298,38 @@ def _special_coloring_plan(
             f"--chromatic-values must be within {{2, 3, 4}}; got {bad} "
             "(a faithful planar map never needs 5 colors)"
         )
-    return [
-        (i + 1, "coloring", difficulty, values[i % len(values)])
-        for i in range(num_samples)
-    ]
+    return values
+
+
+def _chromatic_target(
+    values: list[int], index: int, node_budget: int | None = None
+) -> int | None:
+    """Round-robin target for the *index*-th coloring sample.
+
+    A graph needs at least k vertices to require k colours, so targets above
+    ``node_budget`` are dropped — otherwise a small sweep cell would ask for an
+    unreachable χ and fall through to the degenerate gadget.
+    """
+    feasible = [v for v in values if node_budget is None or v <= node_budget]
+    if not feasible:
+        return None
+    return feasible[index % len(feasible)]
+
+
+def _assign_chromatic_targets(
+    plan: list[tuple[int, str, str, int | None]], values: list[int]
+) -> list[tuple[int, str, str, int | None]]:
+    """Cycle χ targets across the coloring entries of *plan*, so the coloring
+    answers come out uniform. Other tasks are left untouched."""
+    out: list[tuple[int, str, str, int | None]] = []
+    k = 0
+    for sample_idx, task_name, difficulty, _ in plan:
+        target = None
+        if task_name == "coloring":
+            target = _chromatic_target(values, k)
+            k += 1
+        out.append((sample_idx, task_name, difficulty, target))
+    return out
 
 
 def _asset_paths(
@@ -346,17 +366,28 @@ def _run_sweep(args: argparse.Namespace, cfg: RenderConfig) -> int:
     with open(manifest_path, "w", encoding="utf-8") as manifest:
         for task_name in args.tasks:
             task = get_task(task_name)()
+            balanced = task_name == "coloring" and not args.unbalanced_coloring
+            chi_index = 0
             for value in values:
                 for _ in range(spv):
                     seed = args.seed + sample_idx * 7919  # any odd stride
                     sample_idx += 1
                     if args.constraint == "nodes":
+                        target_chromatic = (
+                            _chromatic_target(
+                                args.chromatic_values, chi_index, node_budget=value
+                            )
+                            if balanced else None
+                        )
+                        if balanced:
+                            chi_index += 1
                         sample = task.generate(
                             seed=seed,
                             difficulty="medium",
                             config=cfg,
                             include_adjacency_list=args.include_adjacency_list,
                             node_count=value,
+                            target_chromatic=target_chromatic,
                         )
                         achieved_v = _extract_meta(sample, "n_vertices")
                         achieved_e = _extract_meta(sample, "n_edges")
@@ -369,7 +400,13 @@ def _run_sweep(args: argparse.Namespace, cfg: RenderConfig) -> int:
                             base_seed=seed,
                             tol=args.edge_tolerance,
                             max_attempts=args.edge_max_attempts,
+                            chromatic_values=(
+                                args.chromatic_values if balanced else None
+                            ),
+                            chi_index=chi_index,
                         )
+                        if balanced:
+                            chi_index += 1
                     idx = sample_idx
                     _write_sample(
                         args.output_dir, idx, task_name, sample,
@@ -414,12 +451,18 @@ def _sample_for_edge_target(
     base_seed: int,
     tol: float,
     max_attempts: int,
+    chromatic_values: list[int] | None = None,
+    chi_index: int = 0,
 ) -> tuple[Sample, int, int]:
     """Search for a graph with ~``target_edges`` edges, then render once.
 
     Candidates are probed via ``task.sample_graph`` (no rendering) and only the
     accepted pair reaches ``task.generate``, keeping the disguise render — the
     dominant cost — outside the rejection loop.
+
+    The probe must carry the same χ target as the final call: a balanced
+    coloring graph is a *subgraph* of the triangulation, so probing without the
+    target would measure edge counts the emitted sample never has.
     """
     n_seed, n_lo, n_hi = _node_count_for_edge_target(task.name, target_edges)
     tol_lo = (1 - tol) * target_edges
@@ -436,6 +479,7 @@ def _sample_for_edge_target(
         for nc in {max(n_lo, n_seed - offset), min(n_hi, n_seed + offset)}:
             if nc < 3:
                 continue
+            extra = _chromatic_kwargs(chromatic_values, chi_index, nc)
             for _ in range(seeds_per_nc):
                 if attempt >= max_attempts:
                     break
@@ -443,7 +487,7 @@ def _sample_for_edge_target(
                 attempt += 1
                 rng = np.random.default_rng(seed)
                 try:
-                    G = task.sample_graph(rng, "medium", node_count=nc)
+                    G = task.sample_graph(rng, "medium", node_count=nc, **extra)
                 except Exception:
                     continue
                 v = int(G.number_of_nodes())
@@ -459,6 +503,7 @@ def _sample_for_edge_target(
                         config=cfg,
                         include_adjacency_list=include_adj,
                         node_count=nc,
+                        **extra,
                     )
                     return sample, v, e
             if attempt >= max_attempts:
@@ -474,8 +519,20 @@ def _sample_for_edge_target(
         config=cfg,
         include_adjacency_list=include_adj,
         node_count=nc,
+        **_chromatic_kwargs(chromatic_values, chi_index, nc),
     )
     return sample, v, e
+
+
+def _chromatic_kwargs(
+    values: list[int] | None, index: int, node_budget: int
+) -> dict[str, int]:
+    """``{"target_chromatic": k}`` when balanced coloring applies, else ``{}``
+    — an empty dict keeps other tasks off the task-specific-knob warning path."""
+    if not values:
+        return {}
+    target = _chromatic_target(values, index, node_budget=node_budget)
+    return {} if target is None else {"target_chromatic": target}
 
 
 def _node_count_for_edge_target(
