@@ -1,130 +1,165 @@
-# Dynamic Multimodal Graph QA Dataset Generator
+# Dynamic Graph-Disguise Benchmark
 
-Academic research project for dynamic multimodal LLM dataset generation on graph theory problems. Problems are generated on-the-fly so the model always faces brand-new instances, avoiding dataset contamination.
+Every question is generated on the fly, so a model never sees a memorised
+instance. Each generation produces the **same graph problem in two views** that
+share one ground-truth answer:
 
-Each sample consists of:
-- A **graph visualization** (PNG image)
-- A **text prompt** in English Q/A format
-- A **ground-truth answer**
+- **direct** — a node-link diagram, stated in graph-theoretic terms;
+- **disguise** — the same graph as a map, a maze, or a road trip, stated in
+  everyday terms.
+
+Comparing a model's accuracy across the two views separates graph reasoning from
+familiarity with graph notation.
 
 ## Setup
 
-Requires **Python 3.12** and [uv](https://docs.astral.sh/uv/).
+Requires Python 3.12 and [uv](https://docs.astral.sh/uv/).
 
 ```bash
 uv sync
 ```
 
-## Usage
-
-### Generate samples
+## Generating benchmark pairs
 
 ```bash
-# Default: 10 samples, all 14 tasks, small graphs (5–9 nodes)
-uv run python src/dataset-generator/multimodal.py
+# 3 samples per task, PNGs + prompts + answers
+uv run python -m src.benchmark.demo
 
-# 100 samples with medium-sized graphs (10–14 nodes)
-uv run python src/dataset-generator/multimodal.py -n 100 --size medium
+# 18 samples (3 tasks x 3 difficulties x 2), 2-per-page report.pdf,
+# and assets/ with one PDF per image — ready for \includegraphics{}
+uv run python -m src.benchmark.demo --demo -o out/demo
 
-# Only specific tasks
-uv run python src/dataset-generator/multimodal.py --tasks mst shortest_path cycle_check
-
-# Custom output directory and seed
-uv run python src/dataset-generator/multimodal.py -o my_output --seed 42
+# coloring only, chromatic number forced uniform over {2,3,4}
+uv run python -m src.benchmark.demo --special-coloring -n 120 --difficulty medium
 ```
 
-Output is saved to `output_samples/` by default (one PNG per sample).
+Each sample writes five flat files into `--output-dir`:
 
-### CLI options
+```
+sample_{i}_{task}_direct.png            sample_{i}_{task}_direct_prompt.txt
+sample_{i}_{task}_disguise.png          sample_{i}_{task}_disguise_prompt.txt
+sample_{i}_{task}_answer.txt
+```
 
-| Flag | Default | Description |
-|---|---|---|
-| `-n`, `--num-samples` | `10` | Number of samples to generate |
-| `-o`, `--output-dir` | `output_samples` | Directory for output PNGs |
-| `--seed` | `12227` | Random seed for reproducibility |
-| `--tasks` | all | Space-separated list of task names |
-| `--size` | `small` | Graph size: `small` (5–9), `medium` (10–14), `large` (15–19) |
+`--pdf` adds `report.pdf`; `--assets` adds `assets/sample_{i}_{task}_{difficulty}_{view}.pdf`.
 
-### Available tasks
+## Reproducing the paper's samples
 
-| Task name | Question | Answer type |
-|---|---|---|
-| `node_count` | How many nodes are in this graph? | Integer |
-| `edge_count` | How many edges are in this graph? | Integer |
-| `node_degree` | What is the degree of node X? | Integer |
-| `cycle_check` | Is there a cycle in this graph? | Yes/No |
-| `edge_existence` | Is node X connected to node Y? | Yes/No |
-| `connected_nodes` | List all the nodes connected to X in ascending order. | Comma-separated list |
-| `disconnected_nodes` | List all the nodes that are not connected to X in ascending order. | Comma-separated list |
-| `reachability` | Is there a path from node X to node Y? | Yes/No |
-| `connectivity_check` | Is this graph connected? | Yes/No |
-| `connected_components` | How many connected components does this graph have? | Integer |
-| `shortest_path` | What is the length of the shortest path from node X to node Y? | Integer |
-| `mst` | What is the weight of the minimum spanning tree of this graph? | Number |
-| `triangle_counting` | How many triangles are in this graph? | Integer |
-| `maximum_flow` | What is the maximum capacity of the flow from node X to node Y? | Integer |
+Generation is fully deterministic in `--seed`. The CLI advances seeds as
+`seed = --seed + i` over the flattened sample plan, whereas the paper's
+evaluation campaign drew each sample independently as:
 
-Tasks 1–11 follow the [GraphQA](https://arxiv.org/abs/2405.06782) benchmark format. Tasks 12–14 (`mst`, `connectivity_check`, `connected_components`) are original additions.
+```
+seed_i = 42 + i * 1000 + crc32(task_name.encode()) % 1000
+```
 
-## Library API
-
-The package can be imported programmatically for use in evaluation pipelines:
+Feeding that value to `BenchmarkTask.generate(seed=...)` reproduces the paper's
+images and answers exactly:
 
 ```python
-import importlib
+import zlib
+from src.benchmark import get_task
 
-pkg = importlib.import_module("src.dataset-generator")
-
-# List all registered tasks
-print(pkg.get_all_tasks().keys())
-
-# Generate a single sample
-import networkx as nx
-task_cls = pkg.get_task("cycle_check")
-G = nx.erdos_renyi_graph(8, 0.4)
-sample = task_cls().generate(G)
-# sample = {"prompt": "Q: ...", "image": <PIL.Image>, "answer": "Yes"}
-
-# Render any graph to an image
-img = pkg.graph2img(G, weighted=False)
-img.save("my_graph.png")
+task = get_task("shortest_path")()
+seed = 42 + i * 1000 + zlib.crc32(b"shortest_path") % 1000
+sample = task.generate(seed=seed, difficulty="medium")
 ```
 
-## Adding a new task
+## Tasks
 
-1. Create a subclass of `GraphTask` in the appropriate module under `src/dataset-generator/tasks/`.
-2. Set `name` to a unique identifier (this is what `--tasks` uses).
-3. Implement `generate(self, G, **kw)` returning `{"prompt": ..., "image": ..., "answer": ...}`.
+| Task | Direct view | Disguise | Answer |
+|---|---|---|---|
+| `coloring` | Minimum colors so no two adjacent nodes share one | Political map — minimum colors so no two neighbouring regions match | Integer (χ) |
+| `directed_connectivity` | Is there a directed path from u to v? | Maze whose corridors carry one-way arrows | `Yes` / `No` |
+| `shortest_path` | Minimum-weight path total, source to sink | Latin America road trip — minimum total driving hours | Integer |
 
-```python
-from . import GraphTask
-from ..visualization import graph2img
+Every disguise is faithful by construction, not by approximation: map regions
+share a border **iff** their nodes are adjacent, and maze reachability matches
+`nx.has_path` exactly.
 
-class MyTask(GraphTask):
-    name = "my_task"
+Difficulty sets graph size — `coloring` 5–7 / 8–10 / 11–14 nodes,
+`shortest_path` 3–5 / 6–8 / 9–12, `directed_connectivity` a 3×3 / 4×4 / 5×5
+lattice blob.
 
-    def generate(self, G, **kw):
-        image = graph2img(G)
-        answer = "42"
-        prompt = "Q: What is the answer to life, the universe, and everything?\nA:"
-        return {"prompt": prompt, "image": image, "answer": answer}
+## Flags
+
+| Flag | Purpose |
+|---|---|
+| `--tasks ...` | Subset of tasks. Default: all. |
+| `--difficulty {easy,medium,hard}` | Difficulty for the plain loop. |
+| `-n / --num-samples N` | Samples per task. |
+| `--samples-per-difficulty N` | N samples of *each* difficulty, per task. Overrides `-n`. |
+| `-o / --output-dir DIR` | Output directory. Default `out/benchmark`. |
+| `--seed S` | Base RNG seed. Default 42. |
+| `--pdf` | Also write `report.pdf`. |
+| `--two-per-page` | Two questions per PDF page. Implies `--pdf`. |
+| `--assets` | Per-image PDFs in `<output-dir>/assets/`. |
+| `--asset-dpi DPI` | Raster DPI for the maze PDF. Default 220. |
+| `--demo` | Preset: 3 tasks x 3 difficulties x 2 samples, `--pdf --two-per-page --assets`. |
+| `--label-style {numeric,letters,none}` | Node labels on the direct image. |
+| `--node-color HEX` | Default node fill. |
+| `--edge-style {straight,curved}` | Edge style for weighted graphs. |
+| `--include-adjacency-list` | Append a text adjacency list to the prompts. |
+| `--special-coloring` | Balanced coloring mode (see below). |
+| `--chromatic-values` | Targets for `--special-coloring`. Default `2,3,4`. |
+| `--constraint {nodes,edges}` + `--constraint-values` | Sweep a size axis; writes `manifest.jsonl`. |
+
+## Balanced coloring
+
+A full Delaunay triangulation always contains a triangle (χ ≥ 3) and is planar
+(χ ≤ 4), and at medium sizes it concentrates almost entirely on 4 — so a model
+scores well by always answering 4.
+
+`--special-coloring` removes that shortcut by **constraining generation** so χ is
+uniform over `{2,3,4}`, built by construction rather than by rejection-sampling
+graphs until χ matches. The kept graph is always a subgraph of the triangulation,
+so the Voronoi map stays faithful; non-adjacent regions are separated by open
+water rather than sharing a border. Node count is drawn from the same preset for
+every target, so it does not leak the answer.
+
+There is no target of 5: by the four-colour theorem, no faithful planar map ever
+needs a fifth colour.
+
+*Known property, not a bug:* fewer colours inherently permit fewer planar edges
+(≤ 2n−4 bipartite vs ≤ 3n−6 for a triangulation), so edge count weakly correlates
+with the answer. The construction maximises kept edges per target to dampen this.
+The residual signal is a property of planar coloring itself.
+
+## Vector vs. raster PDFs
+
+Three of the four renderers are matplotlib-based and emit true vector PDFs. The
+`directed_connectivity` disguise (maze) draws with PIL primitives, so its asset
+is a high-DPI raster wrapped in a PDF container — fine for `\includegraphics{}`
+and print, but its text is not selectable.
+
+## Layout
+
+```
+src/benchmark/
+├── base.py            # BenchmarkTask contract + registry
+├── demo.py            # CLI
+├── graph_sampling.py  # random graph factories, chromatic number
+├── report.py          # PDF aggregation
+├── ablations_report.py# single-PDF overview of every ablation
+├── rendering/         # plain_graph, map_coloring, latin_america_map, directed_maze
+└── tasks/             # coloring, directed_connectivity, shortest_path
+tests/test_render_config_smoke.py
 ```
 
-The task is auto-registered when the module is imported. If you add a new file, import it in `src/dataset-generator/tasks/__init__.py`.
+## Adding a task
 
-## Project structure
+Subclass `BenchmarkTask`, set `name`, and implement `sample_graph`, `solve`,
+`direct_prompt`, `render_direct`, `disguise_prompt`, and `disguise`. Setting a
+non-empty `name` auto-registers the class; import the module in
+`src/benchmark/tasks/__init__.py` so registration runs.
 
+## Development
+
+```bash
+uv run ruff check .                                          # lint
+PYTHONPATH=. uv run python tests/test_render_config_smoke.py # smoke test
 ```
-src/dataset-generator/
-├── __init__.py          # Public API
-├── __main__.py          # python -m entry point
-├── multimodal.py        # CLI entry point
-├── graph_generator.py   # Graph generation (ER, BA, WS, SBM, SFN, complete, star, path, tree)
-├── visualization.py     # graph2img → PIL.Image
-└── tasks/
-    ├── __init__.py      # GraphTask base class + registry
-    ├── basic.py         # NodeCount, EdgeCount, NodeDegree, CycleCheck
-    ├── connectivity.py  # EdgeExistence, ConnectedNodes, DisconnectedNodes, Reachability, ConnectivityCheck, ConnectedComponents
-    ├── pathfinding.py   # ShortestPath, MST
-    └── advanced.py      # TriangleCounting, MaximumFlow
-```
+
+## License
+
+MIT — see [LICENSE](LICENSE).

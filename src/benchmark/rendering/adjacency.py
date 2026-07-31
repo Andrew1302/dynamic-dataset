@@ -1,14 +1,8 @@
 """Text-format an adjacency list to append to a direct-view prompt.
 
-The list mirrors whatever node-label style is used on the image so that
-prompt and image refer to the same names. For ``label_style="none"`` (no
-labels rendered on the image), numeric indices are used as the legend —
-there's no way to refer to a node textually otherwise, and the user
-explicitly opted to send the list in this case.
-
-The literature-standard adjacency-list notation is used: ``Adj[u]`` lists
-the neighbors of node ``u``. A one-line "Encoding" legend describing only
-the form actually emitted is prepended so the model knows how to read it.
+The list mirrors the image's node-label style so prompt and image refer to the
+same names; under ``label_style="none"`` it falls back to numeric indices,
+since there is otherwise no way to name a node textually.
 """
 
 from __future__ import annotations
@@ -21,12 +15,9 @@ from .config import LabelStyle, node_label
 def format_adjacency_list(G: nx.Graph, label_style: LabelStyle) -> str:
     """Return a text adjacency list for *G*, prefixed with an encoding legend.
 
-    - Unweighted: ``Adj[u] = [v1, v2, ...]`` lists the neighbors of ``u``.
-    - Weighted (any edge carries a ``weight`` attribute): ``Adj[u] =
-      [(v1, w1), (v2, w2), ...]`` pairs each neighbor with its edge weight.
-    - Directed graphs list out-neighbors only (``G.successors``).
-
-    Nodes and each neighbor list are sorted by node id for determinism.
+    ``Adj[u] = [v1, v2, ...]``, or ``[(v1, w1), ...]`` when edges carry
+    weights. Directed graphs list out-neighbours only. Everything is sorted by
+    node id for determinism.
     """
     nodes = sorted(G.nodes())
     label_for = {n: node_label(n, label_style) for n in nodes}

@@ -59,15 +59,11 @@ class ColoringTask(BenchmarkTask):
         config: RenderConfig | None = None,
     ) -> Map:
         cfg = config if config is not None else RenderConfig()
-        # label_style="none" → hide region labels. That removes the nodes
-        # from the disguise (the existing show_labels flag is the
-        # mechanism: regions stay, but no node markers / text).
+        # label_style="none" keeps the regions but drops node markers and text.
         show_labels = cfg.label_style != "none"
         pos = {n: G.nodes[n].get("pos") for n in G.nodes()}
-        # In special / balanced mode G is a subgraph of a triangulation, so the
-        # map must know the real adjacencies: adjacent regions share a border,
-        # non-adjacent regions are separated by an open-water gap. The default
-        # full-triangulation path leaves ``edges=None`` and renders as before.
+        # In balanced mode G is a subgraph, so the map needs the real
+        # adjacencies to know which regions to separate by open water.
         edges = None
         if G.graph.get("chromatic_target") is not None:
             edges = {tuple(sorted(e)) for e in G.edges()}

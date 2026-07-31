@@ -1,11 +1,8 @@
 """Core abstractions for the graph-disguise benchmark.
 
-Each ``BenchmarkTask`` exposes four extension points: graph generation,
-direct prompt + image, disguise transformation (``G → Disguise``), and
-the disguise's prompt + image (rendered by ``Disguise.render()``).
-
-Subclasses register themselves automatically via ``__init_subclass__``
-when they set the ``name`` class attribute.
+Each ``BenchmarkTask`` exposes four extension points: graph generation, direct
+prompt + image, disguise transformation, and the disguise's prompt + image.
+Subclasses that set a ``name`` register themselves via ``__init_subclass__``.
 """
 
 from __future__ import annotations
@@ -32,24 +29,20 @@ class Sample(TypedDict):
 
 @runtime_checkable
 class Disguise(Protocol):
-    """Anything that knows how to draw itself into a PIL image.
-
-    Implementations may accept ``pdf_path`` to also persist a vector
-    (matplotlib-backed) or raster-wrapped (PIL-backed) PDF copy alongside
-    the returned ``PIL.Image``.
-    """
+    """Anything that draws itself into a PIL image, optionally also writing a
+    PDF copy (vector if matplotlib-backed, raster-wrapped if PIL-backed)."""
 
     def render(self, pdf_path: str | None = None) -> Image.Image: ...
 
 
-_registry: dict[str, type["BenchmarkTask"]] = {}
+_registry: dict[str, type[BenchmarkTask]] = {}
 
 
-def get_all_tasks() -> dict[str, type["BenchmarkTask"]]:
+def get_all_tasks() -> dict[str, type[BenchmarkTask]]:
     return dict(_registry)
 
 
-def get_task(name: str) -> type["BenchmarkTask"]:
+def get_task(name: str) -> type[BenchmarkTask]:
     return _registry[name]
 
 
@@ -100,13 +93,8 @@ class BenchmarkTask:
         raise NotImplementedError
 
     def _warn_unsupported_kwargs(self, kwargs: dict) -> None:
-        """Warn about task-specific ``sample_graph`` knobs this task ignores.
-
-        Every task shares the same ``sample_graph`` signature so ``generate``
-        can call them uniformly, but a knob like ``target_chromatic`` only
-        applies to ``ColoringTask``. Tasks that do not use such knobs absorb
-        them via ``**kwargs`` and pass them here to surface a warning instead
-        of silently dropping an option the caller expected to take effect."""
+        """Warn instead of silently dropping a task-specific knob this task
+        ignores (e.g. ``target_chromatic``, which only applies to coloring)."""
         if kwargs:
             names = ", ".join(sorted(kwargs))
             warnings.warn(

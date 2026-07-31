@@ -1,13 +1,9 @@
-"""Map disguise: graph → uncolored political map with black borders.
+"""Map disguise: graph → uncoloured political map with black borders.
 
-Each node becomes a geographic region. Every region is filled with pure
-white — no color hints — and separated from its neighbors by a uniform
-black border. The LLM is asked how many colors the map needs, which
-equals the graph's chromatic number.
-
-Regions are built as the radial dual of the graph's straight-line planar
-embedding, so two regions share a border iff the corresponding nodes are
-adjacent in G (exact adjacency, by construction).
+Each node becomes a region, filled pure white so no colour hints leak. Regions
+are the radial dual of the graph's straight-line planar embedding, so two share
+a border iff their nodes are adjacent — making "how many colours does this map
+need" exactly the chromatic number.
 """
 
 from __future__ import annotations
@@ -25,12 +21,10 @@ from .config import LabelStyle
 class Map:
     """Graph rendered as a map. Result of ``build_map``.
 
-    ``edges`` is the set of real adjacencies as ``(min, max)`` tuples. When
-    ``None`` (the default full-triangulation path) every shared Voronoi ridge
-    is a land border. When provided (special / balanced mode, where ``G`` is a
-    subgraph of a triangulation) regions whose nodes are not in ``edges`` are
-    separated by an open-water gap, so the map stays faithful: regions share a
-    border iff their nodes are adjacent in ``G``.
+    ``edges`` holds the real adjacencies. ``None`` means the full-triangulation
+    path, where every shared Voronoi ridge is a land border; when given, ``G``
+    is a subgraph and non-adjacent regions are pulled apart by an open-water
+    gap so border ⇔ adjacency stays exact.
     """
 
     G: nx.Graph
@@ -68,23 +62,3 @@ def build_map(
         label_style=label_style,
         edges=frozen,
     )
-
-
-def render_map(
-    G: nx.Graph,
-    seed: int = 42,
-    show_labels: bool = False,
-    pos: dict | None = None,
-    label_style: LabelStyle = "numeric",
-    edges: set | frozenset | None = None,
-    pdf_path: str | None = None,
-) -> Image.Image:
-    """Convenience: ``build_map(...).render()``."""
-    return build_map(
-        G,
-        seed=seed,
-        show_labels=show_labels,
-        pos=pos,
-        label_style=label_style,
-        edges=edges,
-    ).render(pdf_path=pdf_path)

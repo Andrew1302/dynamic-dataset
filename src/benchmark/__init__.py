@@ -6,9 +6,9 @@ returns five artifacts (direct prompt + image, disguise prompt + image,
 shared ground-truth answer) for a fresh random graph.
 """
 
+from . import tasks  # noqa: F401  (triggers task registration)
 from .base import BenchmarkTask, Sample, get_all_tasks, get_task
 from .rendering import RenderConfig, format_adjacency_list
-from . import tasks  # noqa: F401  (triggers task registration)
 
 __all__ = [
     "BenchmarkTask",

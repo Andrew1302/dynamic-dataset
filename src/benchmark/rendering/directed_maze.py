@@ -1,27 +1,17 @@
 """Directed maze disguise: seed-as-junction node carving + braided filler.
 
-Node-owned regions are carved by drilling **straight arms** from each
-node's seed cell to the unique passable wall cell on every side that
-has an outgoing or incoming edge (see ``_carve_node_arms``). The seed
-is therefore the only cell of corridor-degree ≥ 3 inside any node
-block — every other in-block corridor cell is degree-2 and lies on a
-single stroke whose body crosses the wall cell of the matching edge.
+**Seed-as-junction invariant.** Each node's region is carved by drilling
+straight arms from its seed cell to the one passable wall cell on every side
+with an incident edge, making the seed the only corridor cell of degree ≥ 3 in
+the block. This matters because the arrow pipeline votes each stroke's
+direction from the wall cells in its body: with a single junction, every
+node-block stroke contains exactly one wall cell and gets a decisive vote, so
+the tie-breaker is never exercised. Directed reachability between node seeds in
+the rendered maze therefore matches ``nx.has_path(G, u, v)`` by construction.
 
-Why the seed-as-junction invariant matters: the arrow pipeline votes
-each stroke's direction from the wall-cell directions in its body
-(``_compute_wall_directions`` sets one direction per passable wall).
-With the seed as the only junction, every node-block stroke contains
-exactly one wall cell and gets a decisive forward-vs-backward vote —
-the tie-breaker that previously mis-oriented internal strokes when
-the seed was a tree-leaf is never exercised. End-to-end directed
-reachability between any two node seeds in the rendered maze matches
-``nx.has_path(G, u, v)`` by construction.
-
-Filler regions (empty lattice slots) are still carved with the
-recursive-backtracker spanning-tree carver and then **braided** to
-close some short loops. Filler is isolated from node regions by hard
-walls (``-1`` in the ownership grid), so it cannot leak directed
-reachability.
+Filler regions (empty lattice slots) are carved with a recursive-backtracker
+spanning tree and braided to close short loops. Hard walls isolate them from
+node regions, so they cannot leak reachability.
 """
 
 from __future__ import annotations
@@ -33,15 +23,14 @@ import networkx as nx
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from .config import LabelStyle, node_label
-from .maze import (
-    _CORRIDOR,
+from ._maze_grid import (
     _C_BORDER,
     _C_CORRIDOR,
     _C_ENTRANCE,
     _C_EXIT,
     _C_NODE,
     _C_WALL,
+    _CORRIDOR,
     _DIRS_2,
     _WALL,
     _build_ownership_grid,
@@ -49,6 +38,7 @@ from .maze import (
     _pick_axis_offsets,
     _place_seeds,
 )
+from .config import LabelStyle, node_label
 
 _C_ARROW = (170, 170, 170)
 _DIRS_4 = ((-1, 0), (1, 0), (0, -1), (0, 1))
@@ -105,12 +95,9 @@ class DirectedMaze:
 
 @dataclass(frozen=True)
 class WallDirections:
-    """Direction assigned to each shared-wall column/row, looked up by
-    the fine cell coordinates that fall on that wall.
-
-    Vertical walls run between lattice columns ``lc-1`` and ``lc``;
-    horizontal walls run between lattice rows ``lr-1`` and ``lr``.
-    """
+    """Direction of each shared wall, looked up by the fine cell coordinates
+    lying on it. Vertical walls run between lattice columns ``lc-1`` and
+    ``lc``, horizontal walls between rows ``lr-1`` and ``lr``."""
 
     vertical: dict[tuple[int, int], Direction]
     horizontal: dict[tuple[int, int], Direction]
@@ -136,16 +123,9 @@ def build_directed_maze(
     highlight_all_nodes: bool = True,
     label_style: LabelStyle = "numeric",
 ) -> DirectedMaze:
-    """Carve a directed maze. Topology mirrors the underlying undirected
-    adjacency; arrows encode direction.
-
-    Node blocks: seed-as-junction carving (``_carve_node_arms``) — the
-    seed is the only branching point, with one straight corridor arm
-    per incident edge running to the aligned wall cell.
-
-    Filler regions: spanning-tree forest + light braiding, isolated
-    from node regions by hard walls.
-    """
+    """Carve a directed maze: topology mirrors the undirected adjacency,
+    arrows encode direction. Node blocks use seed-as-junction carving; filler
+    regions get a spanning-tree forest plus light braiding."""
     positions = {n: G.nodes[n]["lattice"] for n in G.nodes()}
     H = max(p[0] for p in positions.values()) + 1
     W = max(p[1] for p in positions.values()) + 1
@@ -203,15 +183,12 @@ def _carve_node_arms(
     W: int,
     step: int,
 ) -> None:
-    """For every occupied lattice block, drill a straight 1-cell-wide
-    corridor from the node's seed to the unique passable wall cell on
-    each side that has an incident edge.
+    """Drill a straight corridor from each node's seed to the passable wall
+    cell on every side with an incident edge.
 
-    The aligned ownership grid guarantees that each passable wall has a
-    single passable cell on the same fine row (vertical walls) or column
-    (horizontal walls) as the two adjacent seeds, so each arm is a pure
-    horizontal or vertical line — no bends, no junctions other than the
-    seed itself.
+    Alignment guarantees the passable cell shares a fine row (or column) with
+    both adjacent seeds, so each arm is a pure straight line — no bends, and no
+    junction other than the seed itself.
     """
     for n, (lr, lc) in positions.items():
         cr, cc = seeds[n]
@@ -244,11 +221,9 @@ def _carve_block_decoys(
 ) -> None:
     """Recursive-backtracker dead-end branches inside each occupied block.
 
-    The carver advances by 2-step jumps from the seed, restricted to
-    cells owned by the same node. Both the midpoint and the landing must
-    be uncarved before a step is taken — without the midpoint guard a
-    decoy could carve through a pre-existing arm cell and create a new
-    corridor junction off the seed, breaking the seed-as-only-junction
+    Both the midpoint and the landing of a 2-step jump must be uncarved:
+    without the midpoint guard a decoy could carve through an existing arm and
+    create a junction off the seed, breaking the seed-as-only-junction
     invariant the arrow pipeline depends on.
     """
     h, w = maze.shape
@@ -277,23 +252,6 @@ def _carve_block_decoys(
                 stack.pop()
 
 
-def render_directed_maze(
-    G: nx.DiGraph,
-    seed: int,
-    entrance: int,
-    exit: int,
-    cell_px: int = 18,
-    block: int = 7,
-    highlight_all_nodes: bool = True,
-    label_style: LabelStyle = "numeric",
-    pdf_path: str | None = None,
-    pdf_dpi: int = 220,
-) -> Image.Image:
-    return build_directed_maze(
-        G, seed, entrance, exit, cell_px, block, highlight_all_nodes, label_style
-    ).render(pdf_path=pdf_path, pdf_dpi=pdf_dpi)
-
-
 def _directed_passable(G: nx.DiGraph, a: int, b: int) -> bool:
     return G.has_edge(a, b) or G.has_edge(b, a)
 
@@ -309,13 +267,9 @@ def _carve_tree_forest(
     rng: np.random.Generator,
     seeds: list[Cell],
 ) -> None:
-    """One spanning tree per ownership component.
-
-    Each seed not yet covered by an existing tree becomes the root of a
-    recursive-backtracker carve. The ``maze[nr, nc] == _CORRIDOR`` guard
-    inside the carve keeps trees from merging — the corridor graph is
-    acyclic, so every cell has degree 1–3 and no 2×2 squares form.
-    """
+    """One spanning tree per ownership component, rooted at each uncovered
+    seed. The ``_CORRIDOR`` guard inside the carve keeps trees from merging,
+    so the corridor graph stays acyclic and no 2×2 squares form."""
     h, w = maze.shape
     for root in seeds:
         if maze[root] == _CORRIDOR:
@@ -351,18 +305,13 @@ def _braid_filler(
     filler_id: int,
     filler_seeds: set[Cell],
 ) -> None:
-    """Close cycles in filler-owned regions to reduce dead-ends.
+    """Close cycles in filler regions to reduce dead-ends: each non-seed
+    degree-1 filler cell attempts one 2-step jump onto existing filler
+    corridor, with probability ``_BRAID_PROBABILITY``.
 
-    For each degree-1 corridor cell that lives in a filler region (and
-    isn't a filler seed), with probability ``_BRAID_PROBABILITY``,
-    attempt one 2-step jump that lands on an existing filler corridor
-    via a wall cell that is currently uncarved. The jump must respect
-    the same midpoint/landing ``owner ≥ 0`` invariant the carver uses.
-
-    Filler regions are isolated from node-owned regions by hard walls
-    (``owner == -1``), so the only landings reachable from a filler
-    cell are themselves filler cells — braiding cannot create new
-    corridor connections between graph nodes.
+    Hard walls isolate filler from node regions, so the only landings
+    reachable from a filler cell are themselves filler — braiding can never
+    create a new connection between graph nodes.
     """
     h, w = maze.shape
     candidates = [
@@ -439,33 +388,32 @@ def _build_axis_wall_dirs(
     axis: str,
     rng: np.random.Generator,
 ) -> dict[tuple[int, int], Direction]:
-    """Build the wall-direction map for one axis.
-
-    For ``axis == "vertical"`` the wall sits between lattice columns
-    ``lc-1`` (call it *left*) and ``lc`` (*right*); the natural forward
-    direction is ``(0, 1)``. For ``axis == "horizontal"`` the wall sits
-    between rows ``lr-1`` (*above*) and ``lr`` (*below*); forward is
-    ``(1, 0)``.
-    """
-    if axis == "vertical":
+    """Build the wall-direction map for one axis. Forward is ``(0, 1)`` for
+    vertical walls (left → right) and ``(1, 0)`` for horizontal (above →
+    below)."""
+    vertical = axis == "vertical"
+    if vertical:
         outer_range, inner_range = range(H), range(1, W)
         forward: Direction = (0, 1)
-        side_a = lambda lo, li: (lo, li - 1)  # left / above
-        side_b = lambda lo, li: (lo, li)       # right / below
     else:
         outer_range, inner_range = range(W), range(1, H)
         forward = (1, 0)
-        side_a = lambda lo, li: (li - 1, lo)
-        side_b = lambda lo, li: (li, lo)
+
+    def sides(lo: int, li: int) -> tuple[Cell, Cell]:
+        """Lattice cells on either side of the wall: (left, right) for a
+        vertical wall, (above, below) for a horizontal one."""
+        if vertical:
+            return (lo, li - 1), (lo, li)
+        return (li - 1, lo), (li, lo)
 
     backward: Direction = (-forward[0], -forward[1])
     out: dict[tuple[int, int], Direction] = {}
     for outer in outer_range:
         for inner in inner_range:
-            pa, pb = side_a(outer, inner), side_b(outer, inner)
+            pa, pb = sides(outer, inner)
             a = pos_to_node.get(pa)
             b = pos_to_node.get(pb)
-            key = (outer, inner) if axis == "vertical" else (inner, outer)
+            key = (outer, inner) if vertical else (inner, outer)
             if a is not None and b is not None:
                 if G.has_edge(a, b):
                     out[key] = forward
@@ -496,17 +444,12 @@ def _extract_strokes(
     neighbours: dict[Cell, list[Cell]],
     is_break: set[Cell],
 ) -> list[Stroke]:
-    """Decompose corridors into strokes.
+    """Decompose corridors into strokes: maximal paths through *body* cells
+    (exactly two corridor neighbours, not in ``is_break``) between two non-body
+    endpoints — junctions, dead-ends, or break cells.
 
-    A *body* cell has exactly two corridor neighbours and is not in
-    ``is_break``. Each stroke is the maximal path that walks through
-    body cells between two non-body endpoints — junctions, dead-ends,
-    or break cells (typically seeds).
-
-    Pure cycles (every cell on the loop is a body cell, no endpoint
-    exists) only arise inside braided filler regions. They're emitted
-    as closed strokes with ``stroke[0] == stroke[-1]`` so the caller
-    can still place arrows along them.
+    Pure cycles, which only arise in braided filler, have no endpoint; they are
+    emitted closed (``stroke[0] == stroke[-1]``) so arrows can still be placed.
     """
     body = {
         cell for cell, nbrs in neighbours.items()
@@ -581,14 +524,10 @@ def _vote_stroke_orientation(
     node_seeds: set[Cell],
     rng: np.random.Generator,
 ) -> Stroke:
-    """Return the stroke (possibly reversed) whose forward direction
-    agrees with the majority of wall-cell votes along its body.
-
-    On a tie (typical for strokes that never cross a wall — i.e. live
-    entirely inside one node's territory), prefer to orient *away* from
-    a node seed: arrows inside a node's block should suggest "you can
-    leave here", never "you can't move from this direction".
-    """
+    """Orient the stroke to agree with the majority of wall-cell votes along
+    its body. On a tie — typical for strokes living entirely inside one node's
+    territory — orient *away* from the seed, so arrows in a node's block read
+    as "you can leave here" rather than the reverse."""
     forward = backward = 0
     for i in range(1, len(stroke) - 1):
         r, c = stroke[i]

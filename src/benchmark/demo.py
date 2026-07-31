@@ -1,41 +1,25 @@
 """CLI entry point: generate benchmark samples and write five artifacts each.
 
-Each sample produces five files in ``--output-dir``:
-
-- ``sample_{i}_{task}_direct.png``
-- ``sample_{i}_{task}_direct_prompt.txt``
-- ``sample_{i}_{task}_disguise.png``
-- ``sample_{i}_{task}_disguise_prompt.txt``
-- ``sample_{i}_{task}_answer.txt``
-
-Pass ``--pdf`` to also emit a combined ``report.pdf``.
-
-Sweep mode (``--constraint nodes|edges``) generates many samples per
-target value with the other axis left free; per-sample metadata
-(``n_vertices``, ``n_edges``, requested value) is written alongside the
-five artifacts and dumped to ``manifest.jsonl`` for downstream binning.
-
-Demo / presentation mode (``--demo``) is a convenience preset for
-generating a LaTeX-ready artifact bundle: a 2-per-page PDF report plus
-an ``assets/`` folder of per-image PDFs that drop straight into
-``\\includegraphics{}``. See ``src/benchmark/README.md`` for the full
-recipe.
+Sweep mode (``--constraint nodes|edges``) generates many samples per target
+value with the other axis left free, dumping per-sample metadata to
+``manifest.jsonl`` for downstream binning. See the README for flags and output
+layout.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
+
+import numpy as np
 
 from .base import Sample, get_all_tasks, get_task
 from .rendering import RenderConfig
 from .report import build_pdf, build_pdf_compact
 
-
-# Tasks used by the ``--demo`` preset. The undirected ``connectivity``
-# task is deprecated and intentionally excluded.
 _DEMO_TASKS: tuple[str, ...] = ("coloring", "directed_connectivity", "shortest_path")
 _DEMO_DIFFICULTIES: tuple[str, ...] = ("easy", "medium", "hard")
 
@@ -209,17 +193,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         args.tasks = ["coloring"]
 
     if args.demo:
-        # Preset: only apply demo defaults when the user did not opt in
-        # to an explicit value, so individual demo flags remain
-        # overrideable.
+        # Apply preset defaults only where the user did not opt in explicitly,
+        # so individual demo flags stay overrideable.
         if args.samples_per_difficulty is None:
             args.samples_per_difficulty = 2
-        # Only narrow --tasks to the demo set if the user accepted the
-        # all-tasks default.
         if set(args.tasks) == set(get_all_tasks().keys()):
-            args.tasks = [
-                t for t in _DEMO_TASKS if t in get_all_tasks()
-            ]
+            args.tasks = [t for t in _DEMO_TASKS if t in get_all_tasks()]
         args.two_per_page = True
         args.assets = True
         args.pdf = True
@@ -263,11 +242,8 @@ def main(argv: list[str] | None = None) -> int:
     collected: list[tuple[str, str, int, Sample]] = []
     for idx, (sample_idx, task_name, difficulty, target_chromatic) in enumerate(plan):
         task = get_task(task_name)()
-        # ``idx`` enumerates the flattened plan, so it is unique per
-        # (sample, task) pair — that alone gives each sample a distinct,
-        # decorrelated RNG stream. Using a stable arithmetic offset (no
-        # ``hash()``, which Python salts per process) keeps the same
-        # ``--seed`` fully reproducible across runs.
+        # Arithmetic offset, not hash() — Python salts hashes per process,
+        # which would break reproducibility across runs of the same --seed.
         seed = args.seed + idx
         direct_pdf, disguise_pdf = _asset_paths(
             assets_dir, sample_idx, task_name, difficulty
@@ -305,10 +281,7 @@ def main(argv: list[str] | None = None) -> int:
 def _difficulty_mix_plan(
     tasks: list[str], samples_per_difficulty: int
 ) -> list[tuple[int, str, str, int | None]]:
-    """Return ``[(sample_idx, task, difficulty, target_chromatic), ...]``
-    covering N samples of each of easy/medium/hard for every task, in a
-    deterministic order. ``target_chromatic`` is always ``None`` here.
-    """
+    """N samples of each difficulty for every task, in deterministic order."""
     plan: list[tuple[int, str, str, int | None]] = []
     idx = 0
     for task_name in tasks:
@@ -322,9 +295,8 @@ def _difficulty_mix_plan(
 def _special_coloring_plan(
     num_samples: int, difficulty: str, chromatic_values: str
 ) -> list[tuple[int, str, str, int | None]]:
-    """Return a balanced coloring plan that assigns chromatic-number targets
-    round-robin across samples, so the realized answer distribution is exactly
-    uniform when ``num_samples`` is a multiple of the number of targets."""
+    """Assign chromatic targets round-robin, so the answer distribution is
+    exactly uniform when ``num_samples`` is a multiple of the target count."""
     values = [int(v) for v in chromatic_values.split(",") if v.strip()]
     if not values:
         raise ValueError("--chromatic-values must list at least one integer")
@@ -358,10 +330,8 @@ def _asset_paths(
 def _run_sweep(args: argparse.Namespace, cfg: RenderConfig) -> int:
     """Generate samples while sweeping over node count or edge count.
 
-    Samples-per-value defaults: 250 (nodes), 100 (edges). For the edges
-    sweep we rejection-sample by varying the achieved node count; if
-    the target can't be hit within tolerance after
-    ``--edge-max-attempts``, the closest-edge sample is kept.
+    The edges sweep rejection-samples by varying node count; if the target
+    cannot be hit within tolerance, the closest-edge sample is kept.
     """
     values = _parse_constraint_values(args.constraint_values)
     spv = args.samples_per_value or (250 if args.constraint == "nodes" else 100)
@@ -377,7 +347,7 @@ def _run_sweep(args: argparse.Namespace, cfg: RenderConfig) -> int:
         for task_name in args.tasks:
             task = get_task(task_name)()
             for value in values:
-                for s in range(spv):
+                for _ in range(spv):
                     seed = args.seed + sample_idx * 7919  # any odd stride
                     sample_idx += 1
                     if args.constraint == "nodes":
@@ -447,16 +417,10 @@ def _sample_for_edge_target(
 ) -> tuple[Sample, int, int]:
     """Search for a graph with ~``target_edges`` edges, then render once.
 
-    The search probes candidates via ``task.sample_graph`` (no rendering),
-    walks node counts outward from the per-task analytical inverse of the
-    edge-count formula, and only calls ``task.generate`` on the accepted
-    ``(seed, node_count)`` pair. This keeps the maze/Voronoi disguise
-    render — the dominant cost — outside the rejection loop.
+    Candidates are probed via ``task.sample_graph`` (no rendering) and only the
+    accepted pair reaches ``task.generate``, keeping the disguise render — the
+    dominant cost — outside the rejection loop.
     """
-    import math
-
-    import numpy as np
-
     n_seed, n_lo, n_hi = _node_count_for_edge_target(task.name, target_edges)
     tol_lo = (1 - tol) * target_edges
     tol_hi = (1 + tol) * target_edges
@@ -464,16 +428,15 @@ def _sample_for_edge_target(
     best: tuple[int, int, int, int] | None = None  # (seed, node_count, v, e)
     best_diff = math.inf
 
-    # Walk node counts outward from the analytical seed: n_seed, n_seed±1,
-    # n_seed±2, ... clipped to [n_lo, n_hi]. At each node count, draw a
-    # handful of seeds before widening.
+    # Walk node counts outward from the analytical seed, drawing a few seeds at
+    # each count before widening.
     seeds_per_nc = 5
     attempt = 0
     for offset in range(0, max(n_hi - n_seed, n_seed - n_lo) + 1):
         for nc in {max(n_lo, n_seed - offset), min(n_hi, n_seed + offset)}:
             if nc < 3:
                 continue
-            for k in range(seeds_per_nc):
+            for _ in range(seeds_per_nc):
                 if attempt >= max_attempts:
                     break
                 seed = base_seed + attempt * 101
@@ -518,18 +481,9 @@ def _sample_for_edge_target(
 def _node_count_for_edge_target(
     task_name: str, target_edges: int
 ) -> tuple[int, int, int]:
-    """Return ``(n_seed, n_lo, n_hi)`` for a per-task edge-count inverse.
-
-    Each task has a known edge-count formula in expectation:
-      - shortest_path: ER over upper triangle with p=0.18 plus orphan
-        fix-ups → E ≈ p·n(n−1)/2
-      - coloring: planar Delaunay → E ≈ 3n − 6
-      - connectivity / directed_connectivity: spanning tree + extras over
-        lattice subgraph → E ≈ 1.15·n
-    Unknown tasks fall back to a wide generic window.
-    """
-    import math
-
+    """Invert each task's expected edge count E(n) to bracket the node count:
+    shortest_path E ≈ p·n(n−1)/2, coloring E ≈ 3n−6, directed_connectivity
+    E ≈ 1.15·n. Unknown tasks get a wide generic window."""
     E = max(1, int(target_edges))
     if task_name == "shortest_path":
         p = 0.18
@@ -539,7 +493,7 @@ def _node_count_for_edge_target(
     if task_name == "coloring":
         n_seed = max(3, int(round((E + 6) / 3)))
         return n_seed, max(3, n_seed - 2), n_seed + 2
-    if task_name in ("connectivity", "directed_connectivity"):
+    if task_name == "directed_connectivity":
         n_seed = max(3, int(round(E / 1.15)))
         return n_seed, max(3, n_seed - 3), n_seed + 4
     # Generic fallback: cover trees through dense graphs.
@@ -571,11 +525,8 @@ def _write_text(out_dir: str, name: str, content: str) -> None:
 
 
 def _parse_constraint_values(spec: str) -> list[int]:
-    """Parse ``LO..HI[:STEP]`` or ``v1,v2,v3``.
-
-    Step defaults to 1 for the range form. The range is inclusive of HI
-    when the step lands on it.
-    """
+    """Parse ``LO..HI[:STEP]`` (step defaults to 1, HI inclusive when the step
+    lands on it) or a comma-separated ``v1,v2,v3``."""
     if ".." in spec:
         body, _, step_s = spec.partition(":")
         step = int(step_s) if step_s else 1

@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from io import BytesIO
-from typing import Iterable
 
 from PIL import Image as PILImage
 from reportlab.lib import colors
@@ -22,7 +22,6 @@ from reportlab.platypus import (
 
 from .base import Sample
 
-
 _MARGIN = 1.5 * cm
 _IMG_W = 8 * cm
 _IMG_W_COMPACT = 7 * cm
@@ -32,16 +31,8 @@ def build_pdf(
     samples: Iterable[tuple[str, str, int, Sample]],
     output_path: str,
 ) -> None:
-    """Write a PDF report.
-
-    Parameters
-    ----------
-    samples
-        Iterable of ``(task_name, difficulty, seed, sample)`` tuples. The
-        order is preserved in the PDF.
-    output_path
-        Destination path for the PDF.
-    """
+    """Write a one-sample-per-page PDF report from ``(task, difficulty, seed,
+    sample)`` tuples, preserving their order."""
     styles = getSampleStyleSheet()
     title_style = ParagraphStyle(
         "title", parent=styles["Heading2"], spaceAfter=6, textColor=colors.HexColor("#1B2631"),
@@ -150,13 +141,8 @@ def build_pdf_compact(
     samples: Iterable[tuple[str, str, int, Sample]],
     output_path: str,
 ) -> None:
-    """Write a PDF report packed two samples per page.
-
-    Same per-sample content as :func:`build_pdf` (title, side-by-side
-    images, side-by-side prompts, ground-truth answer) at a smaller scale
-    so two samples fit on a single A4 page. A horizontal rule separates
-    the two samples on a page.
-    """
+    """Same content as :func:`build_pdf`, scaled down so two samples fit one
+    A4 page, separated by a horizontal rule."""
     styles = getSampleStyleSheet()
     title_style = ParagraphStyle(
         "title_compact", parent=styles["Heading3"], spaceAfter=4,

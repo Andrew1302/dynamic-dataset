@@ -1,16 +1,10 @@
 """Latin America road-trip disguise for the shortest-path task.
 
-The disguise turns a weighted DAG into a real geographic map of Latin
-America. Vertices map to cities (sorted N→S so node 0 is northernmost,
-matching the topological order i<j → "edges flow southward"), edge
-weights map to driving hours, and the shortest path question becomes
-"minimum total driving time, start city → end city". Because graph
-edges only run from low-index to high-index vertices, every drawn arrow
-tends to point southward — giving the rendering a coherent visual flow.
-
-Cartopy's PlateCarree projection draws coastlines and borders; an
-``adjustText`` pass shoves city-name and weight labels until none of
-them overlap.
+Vertices become cities sorted north-to-south, edge weights become driving
+hours, and the question becomes "minimum total driving time, start → end".
+Since edges only run low-index to high-index, arrows all tend to point
+southward, giving the map a coherent visual flow. Cartopy draws the
+coastlines; an ``adjustText`` pass separates overlapping labels.
 """
 
 from __future__ import annotations
@@ -21,6 +15,8 @@ from io import BytesIO
 import matplotlib
 
 matplotlib.use("Agg")
+import cartopy.crs as ccrs
+import cartopy.feature as cfeature
 import matplotlib.pyplot as plt
 import networkx as nx
 import numpy as np
@@ -28,11 +24,7 @@ from adjustText import adjust_text
 from matplotlib.patches import FancyArrowPatch
 from PIL import Image
 
-import cartopy.crs as ccrs
-import cartopy.feature as cfeature
-
 from .config import LabelStyle, node_label
-
 
 # (name, lat, lon) — the pool is sized so that even the largest sweep
 # (target_edges=35 in graph_bench_sweep_edges → up to n=39 in the
@@ -137,11 +129,9 @@ def build_latin_america_map(
 ) -> LatinAmericaMap:
     """Sample cities for *G*'s vertices and pack a renderable disguise.
 
-    Cities are picked from the city pool by farthest-first sampling
-    (high pairwise spread), then sorted by latitude descending so
-    node 0 = northernmost and node n-1 = southernmost. The DAG's
-    source/sink end up at the extremes of the map, matching the
-    visual N→S flow.
+    Cities are picked by farthest-first sampling, then sorted by descending
+    latitude, so the DAG's source and sink land at the map's extremes and
+    match the visual north-to-south flow.
     """
     rng = np.random.default_rng(seed)
     n = G.number_of_nodes()
@@ -172,13 +162,8 @@ def _farthest_first(
     n: int,
     rng: np.random.Generator,
 ) -> list[tuple[str, float, float]]:
-    """Greedy farthest-first sampling on (lat, lon) Euclidean distance.
-
-    Start from a random pool entry, then iteratively add the entry whose
-    minimum distance to the already-chosen set is largest. This keeps
-    cities spread across the continent even at large n, where uniform
-    sampling tends to clump.
-    """
+    """Greedy farthest-first sampling on (lat, lon) distance — keeps cities
+    spread across the continent at large n, where uniform sampling clumps."""
     start_idx = int(rng.integers(0, len(pool)))
     chosen_idx = [start_idx]
     while len(chosen_idx) < n:
@@ -275,7 +260,7 @@ def _render_image(
     edge_rads: list[float] = []
     edge_paths: list[np.ndarray] = []
     edge_ends: list[tuple[int, int]] = []
-    for (u, v, w) in edges:
+    for u, v, _w in edges:
         lat_u, lon_u = coords[u]
         lat_v, lon_v = coords[v]
         base = 0.16 if (u + v) % 2 else -0.16
@@ -284,7 +269,7 @@ def _render_image(
             path = _bezier((lon_u, lat_u), (lon_v, lat_v), rad, _ts)
             clear = min(
                 (_pair_separation(path, (u, v), other, ends)
-                 for other, ends in zip(edge_paths, edge_ends)),
+                 for other, ends in zip(edge_paths, edge_ends, strict=True)),
                 default=float("inf"),
             )
             if clear >= _ARC_SEP:
@@ -415,18 +400,3 @@ def _render_image(
     plt.close(fig)
     buf.seek(0)
     return Image.open(buf).copy()
-
-
-def render_latin_america_map(
-    G: nx.DiGraph,
-    seed: int,
-    label_style: LabelStyle = "numeric",
-    show_intermediate_nodes: bool = True,
-    pdf_path: str | None = None,
-) -> Image.Image:
-    return build_latin_america_map(
-        G,
-        seed=seed,
-        label_style=label_style,
-        show_intermediate_nodes=show_intermediate_nodes,
-    ).render(pdf_path=pdf_path)

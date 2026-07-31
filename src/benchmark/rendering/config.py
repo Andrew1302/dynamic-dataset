@@ -1,15 +1,6 @@
-"""Rendering configuration for the plain (direct-view) graph image.
-
-A single :class:`RenderConfig` is threaded through ``BenchmarkTask`` so
-that ablations (lettered/no labels, alternate node color, straight vs.
-curved edges) can be swept without rewriting per-task render methods.
-
-The defaults match what an ablation matrix should treat as the
-*baseline* condition: numeric labels, the original light-blue palette,
-and straight edges. The previous curved-edge weighted rendering is
-still available behind ``edge_style="curved"`` for backward visual
-comparison.
-"""
+"""Rendering configuration threaded through every task, so visual ablations
+can be swept without rewriting per-task render methods. Defaults are the
+baseline condition: numeric labels, light-blue nodes, straight edges."""
 
 from __future__ import annotations
 
@@ -31,12 +22,9 @@ class RenderConfig:
 
 
 def node_label(node_id: int, style: LabelStyle) -> str:
-    """Render *node_id* as a human-facing label per *style*.
-
-    ``"none"`` falls back to numeric — used when something still has to
-    refer to a node textually (e.g. in the adjacency-matrix header) even
-    though the on-image labels are suppressed.
-    """
+    """Render *node_id* as a label. ``"none"`` falls back to numeric, for
+    places that must still name a node textually (e.g. an adjacency list)
+    even though on-image labels are suppressed."""
     if style == "letters":
         return _letter_label(int(node_id))
     return str(int(node_id))

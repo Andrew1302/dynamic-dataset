@@ -1,20 +1,8 @@
-"""Single-PDF ablation overview report.
+"""Single-PDF overview of every ablation, re-rendering the same per-task graph
+under each visual condition. Non-visual ablations only swap the model, so they
+are listed as text; node/edge sweeps get a filmstrip per task.
 
-For each visual ablation defined in
-``dynamic-lmms-eval/remote_execution_scripts/jobs/generate_graph_benchmark_jobs.py``
-we re-render the same per-task graph (same seed, same difficulty) and lay
-out direct + disguise images side-by-side so the visual effect of the
-ablation can be inspected at a glance.
-
-Non-visual ablations (thinking-mode, model-size) only swap the model;
-they don't change the rendered images, so the PDF lists them as text
-rather than re-rendering. Sweeps over node/edge counts are a separate
-axis (graph shape) and are shown as a small filmstrip per task.
-
-Run with::
-
-    uv run python -m benchmark.ablations_report
-    uv run python -m benchmark.ablations_report -o out/ablations.pdf
+    uv run python -m src.benchmark.ablations_report -o out/ablations.pdf
 """
 
 from __future__ import annotations
@@ -24,7 +12,6 @@ import os
 import sys
 from dataclasses import dataclass
 from io import BytesIO
-from typing import Iterable
 
 from PIL import Image as PILImage
 from reportlab.lib import colors
@@ -44,18 +31,16 @@ from reportlab.platypus import (
 from .base import Sample, get_task
 from .rendering import RenderConfig
 
-
-# Tasks used by the benchmark (matches TASKS in generate_graph_benchmark_jobs.py).
 _TASKS: tuple[str, ...] = ("coloring", "directed_connectivity", "shortest_path")
 
-# Same difficulty defaults as the standard run.
+# Difficulty defaults of the standard evaluation run.
 _DIFFICULTY = "medium"
 _DIFFICULTY_OVERRIDES = {"shortest_path": "easy"}
 
-# Fixed seed so re-runs are deterministic and ablations are comparable.
+# Fixed seed so re-runs are deterministic and ablations stay comparable.
 _SEED = 42
 
-# Sweep filmstrip: a few node counts spanning the documented range 3..14.
+# Sweep filmstrip: node counts spanning the documented range 3..14.
 _SWEEP_NODE_VALUES: tuple[int, ...] = (4, 7, 10, 13)
 
 
@@ -129,7 +114,7 @@ _VISUAL_ABLATIONS: tuple[VisualAblation, ...] = (
 )
 
 
-# Non-visual ablations from generate_graph_benchmark_jobs.py — listed for
+# Non-visual ablations from the evaluation suite — listed for
 # completeness so the report covers every ablation in the suite.
 _NON_VISUAL_ABLATIONS: tuple[tuple[str, str], ...] = (
     (
@@ -273,14 +258,6 @@ def _build_pdf(
         fontSize=9,
         leading=11,
         textColor=colors.HexColor("#34495E"),
-    )
-    caption = ParagraphStyle(
-        "caption",
-        parent=styles["BodyText"],
-        fontSize=8.5,
-        leading=10,
-        textColor=colors.HexColor("#566573"),
-        alignment=1,  # center
     )
     answer = ParagraphStyle(
         "answer",

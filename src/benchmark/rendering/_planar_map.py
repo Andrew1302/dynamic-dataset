@@ -1,17 +1,12 @@
 """Voronoi-cell map renderer.
 
-Builds one Voronoi cell per graph node and clips it to the node
-convex-hull expanded outward. Because ``coloring_graph`` returns a full
-Delaunay triangulation, two Voronoi cells share a boundary iff the two
-nodes share an edge in G (Delaunay–Voronoi duality). Adjacency is exact
-by construction; cells are convex and each node lies well inside its
-own cell.
+One Voronoi cell per node, clipped to an outward-expanded convex hull. For a
+full Delaunay triangulation, two cells share a boundary iff their nodes share
+an edge (Delaunay–Voronoi duality), so adjacency is exact by construction.
 
-In special / balanced mode the graph is a *subgraph* of the triangulation
-(see ``edges`` on :func:`render_planar_map`). There, a cell is eroded inward
-along every shared ridge whose two nodes are not adjacent in G, so adjacent
-regions share a border while non-adjacent regions are separated by an
-open-water gap — keeping border ⇔ adjacency exact for the subgraph too.
+When ``edges`` is given the graph is a *subgraph* of the triangulation; cells
+are then eroded inward along every shared ridge whose nodes are non-adjacent,
+separating them by an open-water gap. Border ⇔ adjacency stays exact.
 """
 
 from __future__ import annotations
@@ -29,7 +24,6 @@ from PIL import Image
 from scipy.spatial import ConvexHull, Voronoi
 
 from .config import LabelStyle, node_label
-
 
 SEA_BG = "#DCEBF7"  # sea backdrop; non-adjacent regions are separated by it
 
@@ -88,13 +82,9 @@ def render_planar_map(
 
 
 def build_polygons(G: nx.Graph, pos: dict) -> dict:
-    """Return ``{node: [(x, y), ...]}`` — one convex polygon per node.
-
-    Each polygon is the node's Voronoi cell clipped to the expanded
-    convex hull of all node positions. Requires a Delaunay triangulation
-    as input (every edge of G must be a Delaunay edge between its two
-    endpoints) and at least 3 non-collinear nodes.
-    """
+    """One convex polygon per node: its Voronoi cell clipped to the expanded
+    convex hull. Requires a Delaunay triangulation and ≥3 non-collinear
+    nodes."""
     nodes = list(G.nodes())
     if len(nodes) < 3:
         raise ValueError("Voronoi map renderer needs ≥3 nodes")
@@ -115,10 +105,9 @@ def build_polygons(G: nx.Graph, pos: dict) -> dict:
 
 
 def _clip_hull(points: np.ndarray, vor_vertices: np.ndarray) -> np.ndarray:
-    """Clip polygon = point convex hull, scaled outward enough to contain
-    every finite Voronoi vertex plus a margin. Sizing off the Voronoi
-    vertices guarantees every Voronoi ridge survives clipping intact, so
-    adjacency between cells is preserved exactly."""
+    """Point convex hull scaled outward past every finite Voronoi vertex.
+    Sizing off those vertices is what guarantees each ridge survives clipping
+    intact, preserving adjacency exactly."""
     hull = ConvexHull(points)
     poly = points[hull.vertices]  # CCW
     center = poly.mean(axis=0)
@@ -149,11 +138,8 @@ def _scale_to_contain(a: np.ndarray, b: np.ndarray, p: np.ndarray) -> float | No
 
 
 def _voronoi_cell(vor: Voronoi, point_index: int, far: float) -> list:
-    """Return the CCW vertex list of ``point_index``'s Voronoi cell.
-
-    Infinite ridges are extended by ``far`` in their outgoing direction so
-    the resulting polygon is finite and contains the cell. It will later
-    be clipped to the map's outer hull."""
+    """CCW vertex list of a Voronoi cell. Infinite ridges are extended by
+    ``far`` so the polygon is finite; it is clipped to the hull later."""
     region_idx = vor.point_region[point_index]
     region = vor.regions[region_idx]
     if -1 not in region:
@@ -162,7 +148,9 @@ def _voronoi_cell(vor: Voronoi, point_index: int, far: float) -> list:
 
     center = vor.points.mean(axis=0)
     vs: list = []
-    for ridge_points, ridge_vertices in zip(vor.ridge_points, vor.ridge_vertices):
+    for ridge_points, ridge_vertices in zip(
+        vor.ridge_points, vor.ridge_vertices, strict=True
+    ):
         p1, p2 = ridge_points
         if point_index not in (p1, p2):
             continue
@@ -214,22 +202,26 @@ def _clip_polygon(subject: list, clip: np.ndarray) -> list:
         edge = b - a
         normal = np.array([-edge[1], edge[0]])
 
-        def inside(pt: np.ndarray) -> bool:
-            return np.dot(pt - a, normal) >= 0
-
         next_output: list = []
         n = len(output)
         for j in range(n):
             cur = output[j]
             prv = output[(j - 1) % n]
-            if inside(cur):
-                if not inside(prv):
+            cur_in = _inside_edge(cur, a, normal)
+            prv_in = _inside_edge(prv, a, normal)
+            if cur_in:
+                if not prv_in:
                     next_output.append(_intersect(prv, cur, a, b))
                 next_output.append(cur)
-            elif inside(prv):
+            elif prv_in:
                 next_output.append(_intersect(prv, cur, a, b))
         output = next_output
     return [tuple(p) for p in output]
+
+
+def _inside_edge(pt: np.ndarray, a: np.ndarray, normal: np.ndarray) -> bool:
+    """Whether ``pt`` lies on the inner side of the clip edge through ``a``."""
+    return bool(np.dot(pt - a, normal) >= 0)
 
 
 def _intersect(p1: np.ndarray, p2: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -251,14 +243,12 @@ def _render_subgraph_map(
     label_style: LabelStyle,
     pdf_path: str | None,
 ) -> Image.Image:
-    """Faithful map for a subgraph of a triangulation (special / balanced mode).
+    """Faithful map for a subgraph of a triangulation.
 
-    Each region is a Voronoi cell, but its boundary is **eroded inward** along
-    every shared ridge whose two nodes are *not* adjacent in ``G``. So two
-    regions share a (black) land border iff their nodes are adjacent; every
-    non-adjacent pair is pulled apart by an open-water gap — no marker lines,
-    just sea between them. When ``edges`` covers every ridge (χ = 4, full
-    triangulation) nothing is eroded and the result matches the classic map.
+    Each region's boundary is eroded inward along every shared ridge whose
+    nodes are *not* adjacent in ``G``, so regions share a land border iff their
+    nodes are adjacent and every other pair is separated by open water. When
+    ``edges`` covers every ridge nothing erodes and this matches the full map.
     """
     nodes = list(G.nodes())
     points = np.array([pos[v] for v in nodes], dtype=float)
