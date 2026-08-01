@@ -1,4 +1,4 @@
-"""Core abstractions for the graph-disguise benchmark.
+"""Core abstractions for PairedGraphQA.
 
 Each ``BenchmarkTask`` exposes four extension points: graph generation, direct
 prompt + image, disguise transformation, and the disguise's prompt + image.

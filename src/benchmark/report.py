@@ -60,7 +60,7 @@ def build_pdf(
 
     story: list = []
     samples = list(samples)
-    story.append(Paragraph("Graph-Disguise Benchmark Report", styles["Title"]))
+    story.append(Paragraph("PairedGraphQA Report", styles["Title"]))
     story.append(Spacer(1, 0.3 * cm))
     story.append(Paragraph(f"{len(samples)} samples", styles["BodyText"]))
     story.append(PageBreak())
@@ -171,7 +171,7 @@ def build_pdf_compact(
 
     samples = list(samples)
     story: list = []
-    story.append(Paragraph("Graph-Disguise Benchmark Report", styles["Title"]))
+    story.append(Paragraph("PairedGraphQA Report", styles["Title"]))
     story.append(Spacer(1, 0.2 * cm))
     story.append(
         Paragraph(

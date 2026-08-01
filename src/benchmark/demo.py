@@ -26,7 +26,7 @@ _DEMO_DIFFICULTIES: tuple[str, ...] = ("easy", "medium", "hard")
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     all_task_names = sorted(get_all_tasks().keys())
-    parser = argparse.ArgumentParser(description="Graph-disguise benchmark generator.")
+    parser = argparse.ArgumentParser(description="PairedGraphQA sample generator.")
     parser.add_argument(
         "--tasks",
         nargs="+",

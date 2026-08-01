@@ -1,4 +1,4 @@
-"""Graph-disguise benchmark package.
+"""PairedGraphQA: paired direct / disguised renderings of one graph problem.
 
 Each :class:`BenchmarkTask` pairs a graph-theoretic question with exactly
 one visual disguise. Every call to :py:meth:`BenchmarkTask.generate`

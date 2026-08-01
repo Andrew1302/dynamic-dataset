@@ -1,4 +1,4 @@
-# Dynamic Graph-Disguise Benchmark
+# PairedGraphQA
 
 Every question is generated on the fly, so a model never sees a memorised
 instance. Each generation produces the **same graph problem in two views** that

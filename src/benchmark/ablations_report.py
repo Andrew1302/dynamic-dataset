@@ -295,7 +295,7 @@ def _build_pdf(
     story: list = []
 
     # ---------- Cover page ----------
-    story.append(Paragraph("Graph Benchmark — Ablation Visual Report", title_style))
+    story.append(Paragraph("PairedGraphQA — Ablation Visual Report", title_style))
     story.append(Spacer(1, 0.3 * cm))
     story.append(
         Paragraph(

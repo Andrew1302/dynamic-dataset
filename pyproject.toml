@@ -1,7 +1,7 @@
 [project]
-name = "dynamic-dataset"
+name = "paired-graph-qa"
 version = "1.0.0"
-description = "Dynamic multimodal graph-reasoning benchmark: paired direct and disguised renderings of the same graph problem."
+description = "PairedGraphQA: a dynamic multimodal graph-reasoning benchmark pairing direct and disguised renderings of the same graph problem."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.12, < 3.13"
