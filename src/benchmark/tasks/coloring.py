@@ -47,9 +47,16 @@ class ColoringTask(BenchmarkTask):
         return render_graph(G, config=config, pdf_path=pdf_path)
 
     def disguise_prompt(self) -> str:
+        # "neighboring" was undefined, while the render encodes non-adjacency as a
+        # thin open-water channel and the gold comes from chromatic_number(G), i.e.
+        # strict shared-border semantics. Models resolved the ambiguity the wrong
+        # way: on 33 of 34 two-colourable maps Qwen3.5-4B asserted a triangle, which
+        # a bipartite map cannot contain, so it answered 2 only twice in 100. The
+        # direct prompt needs no such clause -- "adjacent nodes" is already exact.
         return (
-            "Q: How many colors are needed to color this map so that no two "
-            "neighboring regions share the same color?\nA:"
+            "Q: How many colors are needed to color this map so that no two regions "
+            "sharing a land border have the same color? Regions separated by water, "
+            "or touching only at a single point, are not neighbors.\nA:"
         )
 
     def disguise(
