@@ -82,8 +82,60 @@ _CITIES: tuple[tuple[str, float, float], ...] = (
 )
 
 _EXTENT = (-122.0, -30.0, -58.0, 36.0)
-_FIGSIZE = (15, 15)
-_DPI = 170
+
+
+@dataclass(frozen=True)
+class MapStyle:
+    """Drawing parameters of the road-trip map; none of them changes the graph.
+
+    Separations are in map degrees, so they must grow with the labels' on-map
+    footprint whenever the fonts grow relative to the figure.
+    """
+
+    figure_width: float           # inches
+    figure_height: float | None   # inches; None follows the extent's aspect
+    dpi: int
+    crop_to_cities: bool          # False: the fixed whole-continent _EXTENT
+    font_size: float              # weight pills, node ids, start/end names
+    city_font_size: float         # intermediate city names (not needed to solve)
+    title: bool
+    start_suffix: str
+    end_suffix: str
+    endpoint_marker: float        # scatter area, pt^2
+    intermediate_marker: float
+    edge_width: float
+    arrow_size: float
+    arrow_shrink: float
+    arc_sep: float                # min distance between two routed arcs
+    pill_sep: float               # pill-to-foreign-arc / pill-to-pill clearance
+    endpoint_guard: float         # arcs may legitimately meet near a shared city
+    weights_on_top: bool          # pills drawn over names, and names steer clear of their boxes
+
+
+# The evaluation's rendering. Output must stay byte-identical: the paper's
+# figures and every frozen dataset were drawn with it.
+PAPER = MapStyle(
+    figure_width=15, figure_height=15, dpi=170, crop_to_cities=False,
+    font_size=11, city_font_size=11, title=True,
+    start_suffix="  (start)", end_suffix="  (end)",
+    endpoint_marker=380, intermediate_marker=240,
+    edge_width=1.8, arrow_size=18, arrow_shrink=14,
+    arc_sep=2.5, pill_sep=2.2, endpoint_guard=9.0, weights_on_top=False,
+)
+
+# A phone-width rendering of the same instance (the PairedGraphQA demo site):
+# cropped to the cities, with weights and endpoints ~3x larger relative to
+# the map and intermediate names smaller so they cover no weight.
+SCREEN = MapStyle(
+    figure_width=6.0, figure_height=None, dpi=240, crop_to_cities=True,
+    font_size=14, city_font_size=10.5, title=False,
+    start_suffix=" (início)", end_suffix=" (fim)",
+    endpoint_marker=300, intermediate_marker=200,
+    edge_width=2.2, arrow_size=17, arrow_shrink=11,
+    arc_sep=6.5, pill_sep=6.0, endpoint_guard=12.0, weights_on_top=True,
+)
+
+_CROP_MARGIN = (7.0, 5.0)  # degrees of lon, lat around the cities
 
 _LAND = "#F4EFE3"
 _OCEAN = "#DCE9F2"
@@ -109,7 +161,7 @@ class LatinAmericaMap:
     label_style: LabelStyle = "numeric"
     show_intermediate_nodes: bool = True
 
-    def render(self, pdf_path: str | None = None) -> Image.Image:
+    def render(self, pdf_path: str | None = None, style: MapStyle = PAPER) -> Image.Image:
         return _render_image(
             self.edges,
             self.cities,
@@ -118,6 +170,7 @@ class LatinAmericaMap:
             label_style=self.label_style,
             show_intermediate_nodes=self.show_intermediate_nodes,
             pdf_path=pdf_path,
+            style=style,
         )
 
 
@@ -190,14 +243,18 @@ def _render_image(
     label_style: LabelStyle = "numeric",
     show_intermediate_nodes: bool = True,
     pdf_path: str | None = None,
+    style: MapStyle = PAPER,
 ) -> Image.Image:
     n = len(cities)
     coords = {i: (cities[i][1], cities[i][2]) for i in range(n)}  # (lat, lon)
     names = {i: cities[i][0] for i in range(n)}
 
-    fig = plt.figure(figsize=_FIGSIZE)
+    extent = _cities_extent(cities) if style.crop_to_cities else _EXTENT
+    height = style.figure_height or style.figure_width * (
+        (extent[3] - extent[2]) / (extent[1] - extent[0]))
+    fig = plt.figure(figsize=(style.figure_width, height))
     ax = plt.axes(projection=ccrs.PlateCarree())
-    ax.set_extent(list(_EXTENT), crs=ccrs.PlateCarree())
+    ax.set_extent(list(extent), crs=ccrs.PlateCarree())
 
     ax.add_feature(cfeature.LAND, facecolor=_LAND)
     ax.add_feature(cfeature.OCEAN, facecolor=_OCEAN)
@@ -229,10 +286,6 @@ def _render_image(
         return (1 - ts) ** 2 * p0 + 2 * ts * (1 - ts) * ctrl + ts**2 * p2
 
     _ts = np.linspace(0.0, 1.0, 33)
-    _ARC_SEP = 2.5   # degrees; ~2x a weight pill's on-map footprint
-    _PILL_SEP = 2.2  # degrees; pill-to-foreign-path / pill-to-pill clearance
-
-    _ENDPOINT_GUARD = 9.0  # degrees; arcs may legitimately meet near a shared city
 
     def _pair_separation(path_a, ends_a, path_b, ends_b):
         """Min distance between two arc paths, ignoring sample pairs where
@@ -246,8 +299,8 @@ def _render_image(
             mask_a = np.zeros(len(path_a), dtype=bool)
             mask_b = np.zeros(len(path_b), dtype=bool)
             for s in shared:
-                mask_a |= np.sqrt(((path_a - s) ** 2).sum(axis=1)) < _ENDPOINT_GUARD
-                mask_b |= np.sqrt(((path_b - s) ** 2).sum(axis=1)) < _ENDPOINT_GUARD
+                mask_a |= np.sqrt(((path_a - s) ** 2).sum(axis=1)) < style.endpoint_guard
+                mask_b |= np.sqrt(((path_b - s) ** 2).sum(axis=1)) < style.endpoint_guard
             d = d[~mask_a][:, ~mask_b]
             if d.size == 0:
                 return float("inf")
@@ -272,7 +325,7 @@ def _render_image(
                  for other, ends in zip(edge_paths, edge_ends, strict=True)),
                 default=float("inf"),
             )
-            if clear >= _ARC_SEP:
+            if clear >= style.arc_sep:
                 best_rad = rad
                 break
             if clear > best_clear:
@@ -283,16 +336,17 @@ def _render_image(
         edge_ends.append((u, v))
 
     placed_pills: list[np.ndarray] = []
+    pill_texts = []
     for k, (u, v, w) in enumerate(edges):
         lat_u, lon_u = coords[u]
         lat_v, lon_v = coords[v]
         rad = edge_rads[k]
         arr = FancyArrowPatch(
             (lon_u, lat_u), (lon_v, lat_v),
-            arrowstyle="-|>", mutation_scale=18,
+            arrowstyle="-|>", mutation_scale=style.arrow_size,
             connectionstyle=f"arc3,rad={rad}",
-            color=_EDGE_COLOR, lw=1.8, alpha=0.85,
-            shrinkA=14, shrinkB=14,
+            color=_EDGE_COLOR, lw=style.edge_width, alpha=0.85,
+            shrinkA=style.arrow_shrink, shrinkB=style.arrow_shrink,
             transform=ccrs.PlateCarree()._as_mpl_transform(ax),
             zorder=4,
         )
@@ -315,30 +369,30 @@ def _render_image(
                 default=float("inf"),
             )
             score = min(d_paths, d_pills)
-            if score >= _PILL_SEP:
+            if score >= style.pill_sep:
                 best_pt = pt
                 break
             if score > best_score:
                 best_pt, best_score = pt, score
         placed_pills.append(best_pt)
-        ax.text(
+        pill_texts.append(ax.text(
             float(best_pt[0]), float(best_pt[1]), f"{w}h",
-            ha="center", va="center", fontsize=11,
+            ha="center", va="center", fontsize=style.font_size,
             color=_WEIGHT_TEXT, fontweight="bold",
             bbox=dict(boxstyle="round,pad=0.22", fc=_WEIGHT_BBOX_FACE,
                       ec=_EDGE_COLOR, alpha=0.97, lw=0.8),
-            transform=ccrs.PlateCarree(), zorder=5,
-        )
+            transform=ccrs.PlateCarree(), zorder=9 if style.weights_on_top else 5,
+        ))
 
     for i in range(n):
         lat, lon = coords[i]
         is_endpoint = i == source or i == sink
         if i == source:
-            color, ms, extra = _SOURCE_COLOR, 380, "  (start)"
+            color, ms, extra = _SOURCE_COLOR, style.endpoint_marker, style.start_suffix
         elif i == sink:
-            color, ms, extra = _SINK_COLOR, 380, "  (end)"
+            color, ms, extra = _SINK_COLOR, style.endpoint_marker, style.end_suffix
         else:
-            color, ms, extra = _INTERMEDIATE_COLOR, 240, ""
+            color, ms, extra = _INTERMEDIATE_COLOR, style.intermediate_marker, ""
 
         # When label_style="none" we strip the integer ID label off the
         # markers (they're the node-id equivalent in the direct view).
@@ -356,14 +410,15 @@ def _render_image(
                 ax.text(
                     lon, lat, node_label(i, label_style),
                     ha="center", va="center", color="white",
-                    fontweight="bold", fontsize=11,
+                    fontweight="bold", fontsize=style.city_font_size,
                     transform=ccrs.PlateCarree(), zorder=7,
                 )
             marker_xs.append(lon)
             marker_ys.append(lat)
             t = ax.text(
                 lon, lat, f"{names[i]}{extra}",
-                ha="center", va="center", fontsize=11,
+                ha="center", va="center",
+                fontsize=style.font_size if is_endpoint else style.city_font_size,
                 color=_LABEL_TEXT, fontweight="bold",
                 bbox=dict(boxstyle="round,pad=0.25", fc="white",
                           ec=color, alpha=0.96, lw=0.9),
@@ -379,6 +434,7 @@ def _render_image(
         city_texts,
         x=marker_xs + [float(p[0]) for p in placed_pills],
         y=marker_ys + [float(p[1]) for p in placed_pills],
+        objects=pill_texts if style.weights_on_top else None,
         ax=ax,
         expand=(1.4, 1.6),
         force_text=(0.7, 0.9),
@@ -386,17 +442,31 @@ def _render_image(
         arrowprops=dict(arrowstyle="-", color="#666666", lw=0.6, alpha=0.6),
     )
 
-    ax.set_title(
-        f"Latin America road trip (n={n}): minimum total driving hours, "
-        f"{names[source]} -> {names[sink]}",
-        fontsize=12, pad=8,
-    )
+    if style.title:
+        ax.set_title(
+            f"Latin America road trip (n={n}): minimum total driving hours, "
+            f"{names[source]} -> {names[sink]}",
+            fontsize=12, pad=8,
+        )
     fig.tight_layout()
 
     if pdf_path is not None:
         fig.savefig(pdf_path, format="pdf", bbox_inches="tight", facecolor="white")
     buf = BytesIO()
-    fig.savefig(buf, format="png", dpi=_DPI, bbox_inches="tight", facecolor="white")
+    fig.savefig(buf, format="png", dpi=style.dpi, bbox_inches="tight", facecolor="white")
     plt.close(fig)
     buf.seek(0)
     return Image.open(buf).copy()
+
+
+def _cities_extent(
+    cities: tuple[tuple[str, float, float], ...],
+) -> tuple[float, float, float, float]:
+    """(lon_min, lon_max, lat_min, lat_max) around the cities, kept inside _EXTENT."""
+    lats = [c[1] for c in cities]
+    lons = [c[2] for c in cities]
+    dlon, dlat = _CROP_MARGIN
+    return (
+        max(_EXTENT[0], min(lons) - dlon), min(_EXTENT[1], max(lons) + dlon),
+        max(_EXTENT[2], min(lats) - dlat), min(_EXTENT[3], max(lats) + dlat),
+    )
